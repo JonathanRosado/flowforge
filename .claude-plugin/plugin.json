@@ -1,0 +1,9 @@
+{
+  "name": "flowforge",
+  "version": "0.1.0",
+  "description": "Long-horizon phase-graph + Ralph-loop orchestration for Claude Code. Phase A primitives: STATE.jsonl event log, PLAN.md loader, Ralph loop, gate runner.",
+  "author": {
+    "name": "Jonathan Rosado",
+    "url": "https://github.com/JonathanRosado"
+  }
+}
