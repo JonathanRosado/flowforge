@@ -1,1 +1,0 @@
-{"schema_version":2,"timestamp":"2026-04-19T23:34:52.315Z","phase":"_global","event_type":"gate_error","owner":"gate-runner","extra":{"gate_name":"../evil","reason":"path_traversal","error":"gate name '../evil' resolves outside /home/rosado/Projects/flowforge/gates (got /home/rosado/Projects/flowforge/evil.sh)"}}
