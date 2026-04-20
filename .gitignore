@@ -1,3 +1,4 @@
 .flowforge/
+.cowork/
 node_modules/
 *.log

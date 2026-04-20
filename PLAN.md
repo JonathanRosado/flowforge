@@ -220,3 +220,32 @@ Lead blind-review (codex_task gpt-5.4 high) found 1 BLOCKER + 3 HIGH + 2 MEDIUM 
 
 - **gate-events-have-no-invocation-correlation** (MEDIUM) — gate events lack `run_id` / invocation id (inconsistent with ralph's event model). Add in Phase B when the event schema gets its first review pass.
 - **state-log-legacy-shape-not-normalized** (MEDIUM) — v1 compat reads return heterogeneous shapes (e.g., `ts` vs `timestamp` not normalized). Decide in Phase B whether to normalize on read or partition strictly. Depends on whether we commit to cross-reading cowork's schema-v1 ledger.
+
+---
+
+## Phase A hotfix — shipped (2026-04-19, commit f40041a)
+
+Blind review during Phase B caught a BLOCKER: `ralph.mjs` enforced verifier existence but NOT workspace containment. Fixed: `preflightVerifier()` now does lexical + realpath + symlink checks matching `gate.mjs`'s `resolveGateScript` pattern. Closes TOCTOU via preflight-realpath-pinned spawn. 6 regression tests. See commit message for details.
+
+---
+
+## Phase B — complete (2026-04-19)
+
+Delivered by cowork flow `flowforge-phase-b` (team of 3 Claude teammates + Lead blind-review synthesis):
+
+- **Verifier library** (`verifiers/`): 3 example verifiers (training-time / inference-time / without-groundtruth), each pure, well-clamped, with `if (import.meta.url === ...)` smoke blocks
+- **Boundary-enforcement** (`scripts/check-verifier-boundaries.sh` + `gates/verifier-boundaries.sh`): `.mjs`-only allowlist, recursive `_shared/` scan with strict rule, bans `createRequire`/aliased-createRequire/import.meta.resolve-non-literal/import.meta-bracket-access/fs-path-literal-escapes
+- **Orchestrator + skills** (`agents/flowforge-orchestrator.md` + 4 `skills/*/SKILL.md`): routing-only agent with deterministic tiebreaker rules; specialists invoked only via orchestrator dispatch; auditor uses narrowed allowed-tools (no Bash)
+- **Hooks** (`hooks/hooks.json` + 2 guard scripts): PreToolUse matchers with `Bash(* ralph.mjs *)` / `Bash(* gate.mjs *)` handler filters, containment validation at hook layer
+- **Tests**: 146/146 pass via `node --test tests/*.test.mjs`
+
+Lead blind-review caught 2 BLOCKERs + 3 HIGH + 1 MEDIUM + 1 LOW. BLOCKERs: `_shared/` laundering (bypass of category separation) + ralph.mjs script-level containment missing. Teammate fix-loop resolved all. Teammate-level adversarial reviews caught 4 ADDITIONAL issues during their own fix cycle (nested subdirs, fs-path literals, import.meta bracket access, aliased createRequire).
+
+### Known limitations (deliberately accepted, not fixed in Phase B)
+
+Flagged honestly by orchestrator-author's post-fix adversarial review. These are legitimate findings but materially out of Phase B scope:
+
+- **`codex_task(write: true)` is a mutation path the auditor cannot structurally prevent.** Auditor's `allowed-tools` removes Bash but keeps `mcp__plugin_cowork_codex__codex_task`. That tool accepts `write: true`, giving the auditor a code-edit path. A hook deny rule that blocks `codex_task` with `write=true` only when called from auditor context requires caller-identity awareness (hook matchers fire on tool name, not caller). Candidate fix: introduce a per-agent hook variant in Phase C/D, or require Phase C to expose a `codex_task_readonly` alias. For Phase B, this is social discipline enforced by (a) narrow auditor skill body instructions, (b) routing tests.
+- **Cowork's `danger-full-access` sandbox mode means even `write: false` dispatches go through an unrestricted Codex runtime.** Upstream to cowork itself — not fixable in flowforge. Filing as a cross-plugin concern for the Phase C cowork/flowforge integration.
+- **Project-level Claude Code deny rules not yet shipped.** Flowforge doesn't configure deny rules for `Task` / `Write` / `Edit` / `NotebookEdit` / `Bash` at the project level. Hooks are the only filter today. Phase D (distribution + docs) should document recommended deny rules for operators who want hard enforcement.
+- **Caller-controlled `--workspace` flag widens ralph's containment boundary.** By design — the containment anchor IS the workspace arg. If operators need a fixed repo-root anchor, consider `FLOWFORGE_WORKSPACE_ROOT` env var that upper-bounds `--workspace`. Not urgent.

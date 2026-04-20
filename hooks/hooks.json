@@ -1,0 +1,29 @@
+{
+  "description": "Flowforge PreToolUse guards — defense-in-depth for ralph.mjs and gate.mjs path-traversal. These are belt-and-suspenders: primary enforcement lives inside ralph.mjs and gate.mjs (see Phase A resolveGateScript).",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(* ralph.mjs *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/pretooluse-ralph-guard.mjs\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(* gate.mjs *)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/pretooluse-gate-guard.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
