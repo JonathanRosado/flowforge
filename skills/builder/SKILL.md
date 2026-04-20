@@ -81,7 +81,40 @@ Event entries are bounded at 4 KB total (`LEDGER_LINE_BYTE_CEILING`). Put long v
 
 ---
 
-## 6. Referenced files
+## 6. Codex dispatch contract (cowork v5.2.1+)
+
+Every `mcp__plugin_cowork_codex__codex_task` call you make **must** include the
+identity fields `caller` and `flow_id`. This is cowork Rule 4b (v5.2.1+):
+
+- `caller` — the specialist name, i.e. `"builder"` for this skill.
+- `flow_id` — the current flowforge flow or phase identifier (e.g. the phase
+  name, or the higher-level flow id the orchestrator dispatched you under).
+
+Without these, the cowork ledger attributes the spend to a generic `"codex"`
+owner and per-teammate budgeting (`/cowork:budget`) collapses — you cannot
+tell builder from auditor spend after the fact. The ledger entry is the only
+durable cross-plugin trace that a flowforge specialist dispatched work.
+
+Example for a builder-role coding call (note `role: "coding"` and `write: true`
+because builder needs to edit files):
+
+```js
+mcp__plugin_cowork_codex__codex_task({
+  role: "coding",
+  caller: "builder",
+  flow_id: "<phase-name-or-flow-id>",
+  write: true,
+  effort: "medium",
+  prompt: "<scoped coding task>",
+});
+```
+
+Omit `caller` / `flow_id` and the ledger entry is useless for attribution. Do
+not skip them on "quick" calls — every dispatch counts.
+
+---
+
+## 7. Referenced files
 
 All paths are relative to the plugin root via `${CLAUDE_PLUGIN_ROOT}`:
 

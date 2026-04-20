@@ -64,7 +64,41 @@ Length: aim for ~500–2000 words in the artifact; reports longer than that rare
 
 ---
 
-## 5. Referenced files and tools
+## 5. Codex dispatch contract (cowork v5.2.1+)
+
+Every `mcp__plugin_cowork_codex__codex_task` call you make **must** include
+the identity fields `caller` and `flow_id`. This is cowork Rule 4b (v5.2.1+):
+
+- `caller` — the specialist name, i.e. `"researcher"` for this skill.
+- `flow_id` — the phase or flow identifier from the orchestrator dispatch.
+
+Without these, the cowork ledger attributes the spend to a generic `"codex"`
+owner and per-teammate budgeting (`/cowork:budget`) collapses — you cannot
+tell research-fan-out spend from builder/auditor spend. When you fan out
+3–4 parallel sub-queries, missing identity fields hide that spend from
+/cowork:budget entirely.
+
+Example for a research-role fan-out call (note `role: "research"`,
+`write: false` — researcher never grants Codex write access):
+
+```js
+mcp__plugin_cowork_codex__codex_task({
+  role: "research",
+  caller: "researcher",
+  flow_id: "<phase-name>",
+  write: false,
+  background: true,
+  effort: "high",
+  prompt: "<sub-query with structured_output_contract>",
+});
+```
+
+Apply the same identity fields to every sub-query in the fan-out, not just
+the first — each one counts as a separate ledger entry.
+
+---
+
+## 6. Referenced files and tools
 
 All under `${CLAUDE_PLUGIN_ROOT}`:
 

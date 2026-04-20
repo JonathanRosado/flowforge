@@ -241,6 +241,10 @@ Delivered by cowork flow `flowforge-phase-b` (team of 3 Claude teammates + Lead 
 
 Lead blind-review caught 2 BLOCKERs + 3 HIGH + 1 MEDIUM + 1 LOW. BLOCKERs: `_shared/` laundering (bypass of category separation) + ralph.mjs script-level containment missing. Teammate fix-loop resolved all. Teammate-level adversarial reviews caught 4 ADDITIONAL issues during their own fix cycle (nested subdirs, fs-path literals, import.meta bracket access, aliased createRequire).
 
+### Phase C carry-forward (surfaced by init-builder's fix-loop adversarial review)
+
+- **Policy mismatch on `codex_high_count` in pass verdicts.** `skills/auditor/SKILL.md:72` says "HIGH/MEDIUM can be deferred with documented notes, per the Phase A precedent." But `validateVerdict` in `scripts/lib/cross-ref.mjs:399-404` rejects any pass verdict where `codex_high_count > 0`. So a phase with one deferred HIGH — which the skill permits — cannot advance via `advance.mjs`. Proper fix (deferred to Phase D or a focused v0.2 patch): extend the verdict shape to accept a `deferred: [{finding_id, severity, rationale}]` array; validateVerdict requires `deferred.length === codex_high_count` when high_count > 0. Matches the Phase A precedent structurally. Small fix (~30 lines code + tests + skill update).
+
 ### Known limitations (deliberately accepted, not fixed in Phase B)
 
 Flagged honestly by orchestrator-author's post-fix adversarial review. These are legitimate findings but materially out of Phase B scope:

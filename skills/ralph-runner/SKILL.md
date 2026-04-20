@@ -86,7 +86,39 @@ Never run Ralph on a verifier that does not actually diagnose the deliverable (e
 
 ---
 
-## 7. Referenced files
+## 7. Codex dispatch contract (cowork v5.2.1+)
+
+When a Ralph loop's fix-step dispatches Codex (e.g. to propose a verifier
+patch suggestion from inside the loop prompt), every
+`mcp__plugin_cowork_codex__codex_task` call **must** include the identity
+fields `caller` and `flow_id`. This is cowork Rule 4b (v5.2.1+):
+
+- `caller` — the specialist name, i.e. `"ralph-runner"` for this skill.
+- `flow_id` — the phase or flow identifier from the orchestrator dispatch.
+
+Without these, the cowork ledger attributes the spend to a generic `"codex"`
+owner and per-teammate budgeting (`/cowork:budget`) collapses — you cannot
+tell Ralph-driven Codex spend from direct builder/auditor spend after the
+fact.
+
+Example for a coding-role verifier-suggestion call (note `role: "coding"`;
+Ralph suggests fixes but does not itself edit files — `write: false` is the
+safer default since ralph.mjs is the authoritative editor):
+
+```js
+mcp__plugin_cowork_codex__codex_task({
+  role: "coding",
+  caller: "ralph-runner",
+  flow_id: "<phase-name>",
+  write: false,
+  effort: "medium",
+  prompt: "<verifier-stderr-tail + fix suggestion prompt>",
+});
+```
+
+---
+
+## 8. Referenced files
 
 All under `${CLAUDE_PLUGIN_ROOT}`:
 

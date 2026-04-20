@@ -38,7 +38,7 @@ The orchestrator runs the gate *before* dispatching you — `gate_pass` or `gate
 
 1. Read `STATE.jsonl` via `readEvents` / `tailEvents`. Locate the most recent `gate_pass` or `gate_block` event whose `extra.gate_name` matches this phase's gate (derived from the `Gate:` field in PLAN.md). If none exists, return a `block` verdict with `remediation: "no_gate_event: expected_gate=<gate-name>"` — the orchestrator violated its own protocol, not you.
 2. Confirm each deliverable named in `PLAN.md`'s phase table has a matching `builder_complete` or `ralph_complete` event with `phase` set to the same phase name.
-3. Commission a blind review via the `mcp__plugin_cowork_codex__codex_task` tool with `role: "adversarial-review"` and **`write: false`** (the default — never pass `write: true`; doing so would grant Codex workspace write access, defeating your read-only contract). Feed it the phase's `PLAN.md` section, the completion events, the gate's stderr-preview from `extra.stderr_preview`, and the gate's remediation hint. Capture the MCP dispatch id the tool returns — you put it in the verdict's `codex_dispatch_id` so the orchestrator can persist the cross-vendor provenance.
+3. Commission a blind review via the `mcp__plugin_cowork_codex__codex_task` tool with `role: "blind-review"` and **`write: false`** (the default — never pass `write: true`; doing so would grant Codex workspace write access, defeating your read-only contract). Feed it the phase's `PLAN.md` section, the completion events, the gate's stderr-preview from `extra.stderr_preview`, and the gate's remediation hint. Capture the MCP dispatch id the tool returns — you put it in the verdict's `codex_dispatch_id` so the orchestrator can persist the cross-vendor provenance. (The role name is `blind-review` throughout — end-of-phase zero-provenance critique of the phase output. The section-5 example below uses the same role name.)
 4. The blind-review artifact file at `.flowforge/artifacts/<run-id>/auditor-review.md` is written by the orchestrator from the review text you return, not by you — you have no `Write` tool. Include the text in your returned object under `review_full_text`; the orchestrator persists it and deletes the inline copy from the event body (so the event stays under the 4 KB ledger ceiling).
 5. Return a structured JSON verdict object as your final message. The orchestrator persists it as `auditor_start` + `auditor_verdict` events. Schema:
    ```json
@@ -50,6 +50,7 @@ The orchestrator runs the gate *before* dispatching you — `gate_pass` or `gate
      "codex_blocker_count": <int>,
      "codex_high_count": <int>,
      "codex_dispatch_id": "<mcp task id returned by codex_task>",
+     "cross_ref_id": "<flowforge_id returned by mintCrossRef>",
      "codex_artifact_path": ".flowforge/artifacts/<run-id>/auditor-review.md",
      "deliverables_covered": [ "<name>", ... ],
      "deliverables_missing": [ "<name>", ... ],
@@ -57,7 +58,12 @@ The orchestrator runs the gate *before* dispatching you — `gate_pass` or `gate
      "review_full_text": "<the full codex_task review body>"
    }
    ```
-   The `codex_dispatch_id` field is required (non-null) on any `pass` verdict — it is the cross-vendor provenance that later phases (resume, diagnose) will rely on to trace how sign-off happened. On `block` verdicts it is also recommended but may be null if the blind review never ran (e.g., no gate event on the log).
+   **Required fields on any `pass` verdict** (orchestrator rejects the verdict and records a protocol violation if either is missing or null):
+
+   - `codex_dispatch_id` — the job id returned by `mcp__plugin_cowork_codex__codex_task`. This is the value that appears at `extra.job_id` on cowork's `codex_dispatch_complete` ledger row and is the stable handle into cowork's ledger.
+   - `cross_ref_id` — a flowforge cross-ref minted via `scripts/lib/cross-ref.mjs#mintCrossRef` *before* the blind-review dispatch. The orchestrator uses this ID to append a `crossref_attached` event pairing `cross_ref_id` with `codex_dispatch_id` so later phases (resume, diagnose) can trace how sign-off happened via `resolveCrossRef`.
+
+   Unpaired verdicts (either field missing) are rejected — there is no cross-vendor provenance without both halves. On `block` verdicts both fields remain strongly recommended but may be `null` if the blind review never ran (e.g., no gate event on the log, or cowork unavailable); the orchestrator tolerates nulls on block but still records them so diagnose can surface the missing-pair case.
 
 ### What a "pass" requires
 
@@ -83,7 +89,40 @@ Anything else is a `block`. Return the blocker list and the remediation hint fro
 
 ---
 
-## 5. Referenced files
+## 5. Codex dispatch contract (cowork v5.2.1+)
+
+Every `mcp__plugin_cowork_codex__codex_task` call you make **must** include
+the identity fields `caller` and `flow_id`. This is cowork Rule 4b (v5.2.1+):
+
+- `caller` — the specialist name, i.e. `"auditor"` for this skill.
+- `flow_id` — the phase or flow identifier the orchestrator dispatched you
+  under (e.g. the phase name).
+
+Without these, the cowork ledger attributes the spend to a generic `"codex"`
+owner and per-teammate budgeting (`/cowork:budget`) collapses — you cannot
+tell auditor spend from builder spend. The `codex_dispatch_id` you return
+in the verdict is the same ledger id — it only works as cross-vendor
+provenance if the ledger row has proper `caller` / `flow_id` fields.
+
+Example for a blind-review call (note `role: "blind-review"`, `write: false`
+— auditor never grants Codex write access):
+
+```js
+mcp__plugin_cowork_codex__codex_task({
+  role: "blind-review",
+  caller: "auditor",
+  flow_id: "<phase-name>",
+  write: false,
+  effort: "high",
+  prompt: "<blind-review prompt with phase context + gate preview>",
+});
+```
+
+Capture the returned MCP task id into the verdict's `codex_dispatch_id`.
+
+---
+
+## 6. Referenced files
 
 All under `${CLAUDE_PLUGIN_ROOT}`:
 
