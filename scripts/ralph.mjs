@@ -8,12 +8,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { resolvePaths } from "./lib/paths.mjs";
 import { appendEvent } from "./lib/state-log.mjs";
 import { LineRingBuffer } from "./lib/line-ring-buffer.mjs";
@@ -98,21 +99,63 @@ Each iteration emits a ralph_iteration event to STATE.jsonl.
 Prompt (template) is echoed to stdout each iteration — Phase A: no LLM invocation yet.`;
 }
 
-function preflightVerifier(verifierPath) {
+// Enforce the same containment guarantee as Phase A's gate.mjs resolveGateScript:
+// the verifier must live inside workspaceRoot after both lexical and realpath normalization.
+// This is the PRIMARY defense against verifier path traversal. The PreToolUse hook
+// (scripts/hooks/pretooluse-ralph-guard.mjs) is defense-in-depth on top of this.
+// Phase B blind-review hotfix: without this, `ralph.mjs /etc/passwd.sh --workspace /ws` would
+// run an out-of-workspace script. Hook-only enforcement is bypassable by direct CLI invocation.
+function preflightVerifier(verifierPath, workspaceRoot) {
+  let wsReal;
+  try {
+    wsReal = realpathSync(workspaceRoot);
+  } catch (err) {
+    const e = new Error(`workspace root does not exist or is unreadable: ${workspaceRoot}`);
+    e.code = "ERALPH_WORKSPACE";
+    throw e;
+  }
+  const wsWithSep = wsReal.endsWith(sep) ? wsReal : wsReal + sep;
+
+  // Lexical containment — rejects `..` escapes even if the target file does not exist yet.
+  if (!(verifierPath === wsReal || verifierPath.startsWith(wsWithSep))) {
+    const e = new Error(
+      `verifier '${verifierPath}' resolves outside workspace '${wsReal}'`,
+    );
+    e.code = "ERALPH_WORKSPACE_ESCAPE";
+    throw e;
+  }
+
   if (!existsSync(verifierPath)) {
     throw new Error(`verifier not found: ${verifierPath}`);
   }
-  const st = statSync(verifierPath);
+
+  // Realpath containment — catches symlinks inside workspace that point outside.
+  let real;
+  try {
+    real = realpathSync(verifierPath);
+  } catch (err) {
+    throw new Error(`verifier realpath failed: ${err.message}`);
+  }
+  if (!(real === wsReal || real.startsWith(wsWithSep))) {
+    const e = new Error(
+      `verifier '${verifierPath}' is a symlink escaping workspace (resolves to '${real}')`,
+    );
+    e.code = "ERALPH_WORKSPACE_ESCAPE";
+    throw e;
+  }
+
+  const st = statSync(real);
   if (!st.isFile()) {
     throw new Error(`verifier is not a regular file: ${verifierPath}`);
   }
   try {
-    accessSync(verifierPath, constants.X_OK);
+    accessSync(real, constants.X_OK);
   } catch {
     throw new Error(
       `verifier is not executable: ${verifierPath} (chmod +x it, or run with an interpreter)`,
     );
   }
+  return real;
 }
 
 // Cooperative single-writer lock. openSync('wx') is atomic-create; if the file exists
@@ -312,22 +355,38 @@ export async function runRalph({
     stderrWrite(usage() + "\n");
     return RALPH_EXIT_PREFLIGHT;
   }
-  const absVerifier = resolve(verifier);
   const absWorkspace = resolve(workspaceRoot);
+  // Anchor relative verifier paths on workspaceRoot, NOT process.cwd() — matches gate.mjs's
+  // `resolve(baseReal, name)` pattern and prevents surprise when cwd != workspace.
+  // (Phase B blind-review MEDIUM: without this, `cd /; ralph.mjs verifier.sh --workspace /ws`
+  // resolved to `/verifier.sh`, not `/ws/verifier.sh`.)
+  const absVerifier = resolve(absWorkspace, verifier);
   const paths = resolvePaths(absWorkspace);
   mkdirSync(paths.stateDir, { recursive: true });
   // state-log requires a non-empty phase; fall back to a sentinel when the caller didn't set one.
   const ph = phase ?? "_global";
 
+  let verifiedVerifier;
   try {
-    preflightVerifier(absVerifier);
+    verifiedVerifier = preflightVerifier(absVerifier, absWorkspace);
   } catch (err) {
     stderrWrite(`ERROR: ${err.message}\n`);
+    const reason =
+      err.code === "ERALPH_WORKSPACE_ESCAPE"
+        ? "workspace_escape"
+        : err.code === "ERALPH_WORKSPACE"
+          ? "workspace_missing"
+          : "preflight_failed";
     safeAppend(paths.stateFile, {
       phase: ph,
       event_type: "ralph_error",
       owner: OWNER,
-      extra: { reason: "preflight_failed", message: err.message, verifier: absVerifier },
+      extra: {
+        reason,
+        message: err.message,
+        verifier: absVerifier,
+        workspace: absWorkspace,
+      },
     });
     return RALPH_EXIT_PREFLIGHT;
   }
@@ -391,7 +450,11 @@ export async function runRalph({
       }
 
       const artifactPath = join(artifactsDir, `iter-${String(iter).padStart(3, "0")}.stderr.txt`);
-      const result = await runVerifierOnce(absVerifier, absWorkspace, abortSignal, artifactPath);
+      // Spawn by the preflight-validated realpath, not the caller's original path — closes the
+      // symlink-swap TOCTOU (Phase B blind-review HIGH). The original absVerifier was a pointer
+      // to a file that may have been replaced between preflight and this iteration; realpath at
+      // preflight time is what we actually validated.
+      const result = await runVerifierOnce(verifiedVerifier, absWorkspace, abortSignal, artifactPath);
       const {
         exitCode,
         signal,

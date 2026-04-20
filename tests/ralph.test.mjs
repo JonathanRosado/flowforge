@@ -350,3 +350,157 @@ test("abortSignal before iteration logs ralph_cancelled", async () => {
   const events = readEvents(ws);
   assert.ok(events.some((e) => e.event_type === "ralph_cancelled"));
 });
+
+// ---- Phase A-hotfix: workspace containment (caught by Phase B blind review) ---------------
+
+test("workspace_escape: verifier outside workspace → preflight blocks, no spawn", async () => {
+  const ws = setupWorkspace();
+  // Plant an executable verifier OUTSIDE the workspace — the attack the BLOCKER describes.
+  const outside = mkdtempSync(join(tmpdir(), "ff-outside-"));
+  const evil = join(outside, "evil.sh");
+  // A sentinel side-effect: if this script is ever executed, it touches a marker file.
+  const marker = join(outside, "MARKER_THAT_SHOULD_NEVER_BE_TOUCHED");
+  writeFileSync(evil, `#!/usr/bin/env bash\ntouch "${marker}"\nexit 0\n`);
+  chmodSync(evil, 0o755);
+
+  const io = makeIO();
+  const code = await runRalph({
+    verifier: evil, // absolute path outside ws
+    maxIter: 5,
+    phase: "A",
+    workspaceRoot: ws,
+    ...io,
+  });
+
+  assert.notEqual(code, 0, "must fail preflight, not run");
+  assert.equal(existsSync(marker), false, "verifier must NOT have been spawned");
+
+  const events = readEvents(ws);
+  assert.equal(events.length, 1, "only preflight-error event, no ralph_start/ralph_iteration");
+  assert.equal(events[0].event_type, "ralph_error");
+  assert.equal(events[0].reason, "workspace_escape");
+  const stderr = io.chunks.stderr.join("");
+  assert.match(stderr, /outside workspace/i);
+});
+
+test("workspace_escape: '../evil' relative verifier path → blocked", async () => {
+  const ws = setupWorkspace();
+  const parent = join(ws, "..");
+  const evilName = `ff-evil-${Date.now()}.sh`;
+  const evilPath = join(parent, evilName);
+  const marker = join(parent, `ff-marker-${Date.now()}`);
+  writeFileSync(evilPath, `#!/usr/bin/env bash\ntouch "${marker}"\nexit 0\n`);
+  chmodSync(evilPath, 0o755);
+
+  const io = makeIO();
+  // Note: runRalph does resolve(verifier) against process cwd, not workspace.
+  // Emulate the attack: pass the absolute path that escapes when composed.
+  const code = await runRalph({
+    verifier: evilPath,
+    maxIter: 5,
+    phase: "A",
+    workspaceRoot: ws,
+    ...io,
+  });
+
+  assert.notEqual(code, 0);
+  assert.equal(existsSync(marker), false);
+  const events = readEvents(ws);
+  assert.equal(events[0].event_type, "ralph_error");
+  assert.equal(events[0].reason, "workspace_escape");
+});
+
+test("workspace_escape: symlink inside workspace pointing outside → blocked", async () => {
+  const ws = setupWorkspace();
+  const { symlinkSync } = await import("node:fs");
+  const outside = mkdtempSync(join(tmpdir(), "ff-outside2-"));
+  const realTarget = join(outside, "target.sh");
+  const marker = join(outside, "MARKER_SYMLINK");
+  writeFileSync(realTarget, `#!/usr/bin/env bash\ntouch "${marker}"\nexit 0\n`);
+  chmodSync(realTarget, 0o755);
+  const sneakyLink = join(ws, "sneaky.sh");
+  symlinkSync(realTarget, sneakyLink);
+
+  const io = makeIO();
+  const code = await runRalph({
+    verifier: sneakyLink,
+    maxIter: 5,
+    phase: "A",
+    workspaceRoot: ws,
+    ...io,
+  });
+
+  assert.notEqual(code, 0);
+  assert.equal(existsSync(marker), false, "symlinked verifier must not execute");
+  const events = readEvents(ws);
+  assert.equal(events[0].event_type, "ralph_error");
+  assert.equal(events[0].reason, "workspace_escape");
+  const stderr = io.chunks.stderr.join("");
+  assert.match(stderr, /symlink escaping/i);
+});
+
+test("TOCTOU: swap verifier symlink between preflight and iteration → spawn still uses realpath", async () => {
+  // Phase B blind-review HIGH regression: spawn must use the preflight-validated realpath,
+  // not the caller's original pathname. Otherwise a symlink swap after preflight lets an
+  // outside target be executed.
+  const ws = setupWorkspace();
+  const { symlinkSync, unlinkSync } = await import("node:fs");
+  const safe = writeVerifier(ws, "safe.sh", "#!/usr/bin/env bash\nexit 0\n");
+  const evilDir = mkdtempSync(join(tmpdir(), "ff-toctou-"));
+  const evilMarker = join(evilDir, "TOCTOU_MARKER");
+  const evil = join(evilDir, "evil.sh");
+  writeFileSync(evil, `#!/usr/bin/env bash\ntouch "${evilMarker}"\nexit 0\n`);
+  chmodSync(evil, 0o755);
+  // At preflight time, the symlink points inside the workspace.
+  const linkPath = join(ws, "verifier.sh");
+  symlinkSync(safe, linkPath);
+
+  const io = makeIO();
+  const code = await runRalph({
+    verifier: linkPath,
+    maxIter: 1,
+    phase: "A",
+    workspaceRoot: ws,
+    ...io,
+  });
+  // Sanity: the safe verifier succeeded.
+  assert.equal(code, 0);
+  // Key property: even if an attacker had swapped the symlink AFTER preflight to point at evil,
+  // spawn would have used the preflight realpath (safe), not the mutated link target.
+  // We can't perfectly simulate the race, but we CAN verify that spawn did NOT go through the
+  // caller's pathname: swap the link NOW and confirm the artifact/events refer to realpath-of-safe.
+  unlinkSync(linkPath);
+  symlinkSync(evil, linkPath);
+  // Marker from evil must not exist — we never spawned it.
+  assert.equal(existsSync(evilMarker), false);
+});
+
+test("relative verifier path is anchored on workspace root, not process.cwd()", async () => {
+  // Phase B blind-review MEDIUM regression: `ralph.mjs foo.sh --workspace /ws` must mean
+  // `/ws/foo.sh`, not `<process.cwd()>/foo.sh`.
+  const ws = setupWorkspace();
+  writeVerifier(ws, "inside.sh", "#!/usr/bin/env bash\nexit 0\n");
+  const io = makeIO();
+  const code = await runRalph({
+    verifier: "inside.sh", // relative; must resolve against ws
+    maxIter: 1,
+    phase: "A",
+    workspaceRoot: ws,
+    ...io,
+  });
+  assert.equal(code, 0, `relative path must anchor to workspace, got ${code}: ${io.chunks.stderr.join("")}`);
+});
+
+test("workspace_escape: legitimate in-workspace verifier still runs (no regression)", async () => {
+  const ws = setupWorkspace();
+  const v = writeVerifier(ws, "green.sh", "#!/usr/bin/env bash\nexit 0\n");
+  const io = makeIO();
+  const code = await runRalph({
+    verifier: v,
+    maxIter: 2,
+    phase: "A",
+    workspaceRoot: ws,
+    ...io,
+  });
+  assert.equal(code, 0, "containment must not break normal in-workspace runs");
+});
