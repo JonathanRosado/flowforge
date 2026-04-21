@@ -20,6 +20,18 @@ import {
 } from "../scripts/lib/cross-ref.mjs";
 import { appendEvent, readEvents } from "../scripts/lib/state-log.mjs";
 
+// Test fixture: seed an interview_skipped event so advance.mjs's interview
+// gate doesn't block on the FIRST phase_transition. These tests predate the
+// interview phase and exercise verdict-shape semantics, not bootstrap flow.
+function seedInterviewSkipped(stateFile) {
+  appendEvent(stateFile, {
+    phase: "_interview",
+    event_type: "interview_skipped",
+    owner: "test",
+    extra: { reason: "cross-ref verdict test", plan_md_source: "example" },
+  });
+}
+
 function validPassVerdict(overrides = {}) {
   const cr = mintCrossRef({ phase: "C", event_type: "auditor_dispatch", caller: "auditor" });
   return {
@@ -918,6 +930,7 @@ test("advance.mjs reconstructs deferred from persisted event and validates it", 
   const dir = mkTmp();
   const { stateFile } = resolvePaths(dir);
   try {
+    seedInterviewSkipped(stateFile);
     const v = validPassVerdict({
       phase: "phase-d-carry",
       codex_high_count: 1,
@@ -968,6 +981,7 @@ test("advance.mjs refuses to advance when persisted deferred is missing from a H
   const { stateFile } = resolvePaths(dir);
   mkdirSync(dirname(stateFile), { recursive: true });
   try {
+    seedInterviewSkipped(stateFile);
     // Hand-craft a persisted verdict WITHOUT deferred but claiming a HIGH.
     // (persistVerdict would reject this; we're simulating a pre-migration
     // ledger row a fresh advance would encounter.)

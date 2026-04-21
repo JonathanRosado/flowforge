@@ -67,7 +67,16 @@ test("hello-phases walkthrough matches the example README order", () => {
       join(workspace, "verifiers", "without-groundtruth", "hello.mjs"),
     );
 
-    // 2. dispatch — specialist_dispatch (NOT phase_transition)
+    // 2. skip the interview — this example ships a hand-authored PLAN.md,
+    // so it bypasses the interview gate advance.mjs enforces on the first
+    // phase_transition. The README documents this as the skip step.
+    runNode(
+      join(PLUGIN_ROOT, "scripts", "interview.mjs"),
+      ["skip", "--workspace", workspace, "--reason", "hand-authored example", "--source", "example"],
+      { env },
+    );
+
+    // 3. dispatch — specialist_dispatch (NOT phase_transition)
     runNode(DISPATCH_SCRIPT, ["Phase A — setup", "--workspace", workspace], { env });
 
     // 3. gate — gate_pass
@@ -111,6 +120,7 @@ test("hello-phases walkthrough matches the example README order", () => {
 
     const expectedOrder = [
       "project_initialized",
+      "interview_skipped",
       "specialist_dispatch",
       "gate_pass",
       "ralph_start",
@@ -161,6 +171,7 @@ test("examples/hello-phases/trace.jsonl sequence matches the README's documented
   // the trace.
   const documentedOrder = [
     "project_initialized",
+    "interview_skipped",
     "specialist_dispatch",
     "gate_pass",
     "ralph_start",

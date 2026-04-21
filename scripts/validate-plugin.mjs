@@ -231,7 +231,8 @@ function checkCommands() {
 const SKILL_EXPECTED_TOOLS = {
   // Partition invariant: each specialist's allowed-tools reflects its
   // contract. builder WRITES, auditor does NOT, ralph-runner launches
-  // without writing, researcher fetches.
+  // without writing, researcher fetches, interviewer drives the upfront
+  // conversation + renders the PLAN.md + optional gate/verifier scaffolds.
   builder: { requires: ["Write", "Edit", "Bash"] },
   auditor: {
     requires: ["Read"],
@@ -244,6 +245,13 @@ const SKILL_EXPECTED_TOOLS = {
   researcher: {
     requires: ["Read"],
     // researcher may Write (artifacts) per SKILL.md — no forbids
+  },
+  interviewer: {
+    requires: ["Read", "Write", "Edit", "Bash"],
+    // interviewer runs pre-phase (no Task): no specialists exist to dispatch
+    // to yet. It writes PLAN.md + optional gate/verifier scaffolds; Bash is
+    // for the interview.mjs CLI that appends every Q&A to STATE.jsonl.
+    forbids: ["Task"],
   },
 };
 

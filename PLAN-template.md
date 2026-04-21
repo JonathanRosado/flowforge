@@ -1,4 +1,12 @@
 ---
+# This is the fallback template used when you bypass the interview phase
+# and hand-author PLAN.md. The recommended path is `/flowforge:interview
+# <workspace>`, which drives a conversation and WRITES THIS FILE FOR YOU
+# with a machine-verifiable gate on every phase. If you edit this file
+# manually, you must also run `node scripts/interview.mjs skip --workspace
+# <dir> --reason hand-authored` to log the bypass; otherwise `advance.mjs`
+# will refuse the first phase transition.
+#
 # Flat key: value frontmatter only. Nested YAML is rejected (flowforge explicitly does not support it).
 # Supported scalar types: string (quoted or bare), number, boolean (true/false), null.
 # Values with colons, URLs, or special characters must be quoted ("..." or '...').

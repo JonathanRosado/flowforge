@@ -106,6 +106,54 @@ function findLatestVerdict(events, fromPhase) {
   return null;
 }
 
+// The interview gate applies only to the FIRST phase_transition in a project.
+// Rationale: the interview is a bootstrap act — once the project has
+// transitioned once, the PLAN.md it produced is load-bearing and subsequent
+// transitions rely only on auditor_verdict. Gating every transition on
+// interview_complete would be noise and would break existing projects that
+// predate this gate.
+//
+// Pass when: no phase_transition exists yet (first transition) AND either
+// interview_complete or interview_skipped is on the log. Block otherwise.
+// Pass trivially when: at least one phase_transition already exists (not
+// first, the gate doesn't apply).
+//
+// interview_abandoned is NOT a pass — abandonment is an explicit declaration
+// that the project isn't a flowforge fit; advance should stay blocked.
+function checkInterviewGate(events) {
+  const hasPriorTransition = events.some((e) => e?.event_type === "phase_transition");
+  if (hasPriorTransition) return { pass: true };
+
+  let complete = false;
+  let skipped = false;
+  let abandoned = null;
+  for (const e of events) {
+    if (e?.event_type === "interview_complete") complete = true;
+    else if (e?.event_type === "interview_skipped") skipped = true;
+    else if (e?.event_type === "interview_abandoned") {
+      abandoned = e?.extra?.reason ?? "unspecified";
+    }
+  }
+  if (complete || skipped) return { pass: true };
+  if (abandoned) {
+    return {
+      pass: false,
+      remediation:
+        `interview_abandoned event on the log (reason: ${abandoned}). ` +
+        `Abandonment means the project is not a flowforge fit — advance stays blocked. ` +
+        `Use a different tool, or start a new workspace and re-run /flowforge:interview.`,
+    };
+  }
+  return {
+    pass: false,
+    remediation:
+      `no interview on the log. Run /flowforge:interview <workspace> to bootstrap a ` +
+      `machine-verifiable PLAN.md, or bypass via ` +
+      `'node scripts/interview.mjs skip --workspace <dir> --reason hand-authored' ` +
+      `if you authored PLAN.md by hand.`,
+  };
+}
+
 export async function runAdvance({
   fromPhase,
   toPhase,
@@ -138,6 +186,18 @@ export async function runAdvance({
   // filesystem locks. If that contract ever weakens, add a
   // `ralph.*.lock`-style per-phase lockfile here.
   const events = readEvents(paths.stateFile);
+
+  // Interview gate: the first phase_transition requires interview_complete
+  // or interview_skipped. See checkInterviewGate() header for rationale.
+  const interviewGate = checkInterviewGate(events);
+  if (!interviewGate.pass) {
+    err(
+      `ERROR: phase '${fromPhase}' cannot advance: interview gate blocks first transition.\n` +
+        `REMEDIATION: ${interviewGate.remediation}\n`,
+    );
+    return EXIT_BLOCK;
+  }
+
   const verdictEvent = findLatestVerdict(events, fromPhase);
 
   if (!verdictEvent) {

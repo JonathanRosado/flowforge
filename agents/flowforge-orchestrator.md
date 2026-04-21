@@ -69,6 +69,12 @@ This table is authoritative. Each work type maps to exactly one skill. Ties are 
 
 Do not guess. If the log is truncated or malformed (`readEvents` silently skips bad lines — see `state-log.mjs:133-156`), note what you can see and escalate rather than fabricate.
 
+### Interview predecessor
+
+Before any phase work, the `interview` phase must have closed. Check for one of: `interview_complete` (the interviewer-authored PLAN.md is authoritative), `interview_skipped` (hand-authored PLAN.md, bypass logged), or — if neither — refuse to dispatch specialists and direct the user to `/flowforge:interview`. `advance.mjs` enforces this on the first `phase_transition`; the orchestrator should refuse earlier so specialists don't start work against an unvalidated PLAN.md.
+
+If `interview_abandoned` is on the log, the user explicitly declared flowforge is not the right tool for this project. Do not dispatch — escalate.
+
 ---
 
 ## 5. Gate runs, auditor dispatch, and phase transitions

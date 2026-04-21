@@ -1,9 +1,16 @@
 # hello-phases — end-to-end flowforge walkthrough (under 3 min)
 
 A toy three-phase project that exercises every primitive:
-**init → dispatch → gate → ralph → auditor verdict → advance**. Uses a
-self-seeding verifier so Ralph converges on iteration 1, keeping the
+**init → interview-skip → dispatch → gate → ralph → auditor verdict → advance**.
+Uses a self-seeding verifier so Ralph converges on iteration 1, keeping the
 walkthrough short and deterministic.
+
+> The example ships a hand-authored PLAN.md, so it **skips** the interview
+> phase via `interview.mjs skip`. A real project would run
+> `/flowforge:interview <workspace>` instead — the interview elicits every
+> phase's machine-verifiable gate and writes PLAN.md. `advance.mjs` refuses
+> the first phase transition without either `interview_complete` or
+> `interview_skipped` on the log.
 
 ---
 
@@ -29,18 +36,23 @@ cp examples/hello-phases/gates/*.sh "$WS/gates/"
 cp examples/hello-phases/verifiers/without-groundtruth/hello.mjs \
    "$WS/verifiers/without-groundtruth/hello.mjs"
 
-# 2. dispatch — emits specialist_dispatch (routing decision, NOT a phase transition)
+# 2. skip the interview — this example uses a hand-authored PLAN.md.
+#    In a real project you'd run '/flowforge:interview "$WS"' instead.
+node scripts/interview.mjs skip --workspace "$WS" \
+  --reason "hand-authored example" --source example
+
+# 3. dispatch — emits specialist_dispatch (routing decision, NOT a phase transition)
 node scripts/dispatch.mjs "Phase A — setup" --workspace "$WS"
 
-# 3. gate — runs gates/setup.sh; emits gate_pass
+# 4. gate — runs gates/setup.sh; emits gate_pass
 node scripts/gate.mjs setup --workspace "$WS"
 
-# 4. ralph — loops hello.mjs until it converges (iteration 1 here);
+# 5. ralph — loops hello.mjs until it converges (iteration 1 here);
 #    emits ralph_start + ralph_iteration + ralph_complete
 node scripts/ralph.mjs "$WS/verifiers/without-groundtruth/hello.mjs" \
   --workspace "$WS" --phase phase-b --max-iter 3
 
-# 5. Synthesize an auditor verdict. In a real project the `auditor`
+# 6. Synthesize an auditor verdict. In a real project the `auditor`
 #    specialist produces this via a blind Codex review; here we shortcut
 #    via a one-liner that mints a valid cross-ref and calls persistVerdict.
 node -e '
@@ -60,7 +72,8 @@ import("./scripts/lib/cross-ref.mjs").then(({persistVerdict, mintCrossRef}) => {
 });
 '
 
-# 6. advance — emits phase_transition (gated on the pass verdict above)
+# 7. advance — emits phase_transition (gated on the pass verdict above
+#    AND the interview_skipped event from step 2)
 node scripts/advance.mjs phase-a phase-b --workspace "$WS"
 ```
 
@@ -87,6 +100,7 @@ Tail `$WS/STATE.jsonl` (one JSON object per line; fields abbreviated):
 
 ```
 {"event_type":"project_initialized", ...}
+{"event_type":"interview_skipped",    "extra":{"reason":"hand-authored example","plan_md_source":"example"}}
 {"event_type":"specialist_dispatch",  "extra":{"specialist":"builder", ...}}
 {"event_type":"gate_pass",            "extra":{"gate_name":"setup"}}
 {"event_type":"ralph_start",          "extra":{"run_id":"r_..."}}
@@ -117,16 +131,24 @@ refuses unless the prior phase has a pass auditor_verdict carrying both
 
 ## Troubleshooting
 
+### `ERROR: phase 'phase-a' cannot advance: interview gate blocks first transition`
+
+You skipped step 2. `advance.mjs` refuses the first phase transition unless
+an `interview_complete` or `interview_skipped` event is on the log — the
+mechanism that prevents running flowforge on an unvalidated PLAN.md. Run
+`node scripts/interview.mjs skip --workspace "$WS" --reason hand-authored`
+and retry advance.
+
 ### `ERROR: phase 'phase-a' cannot advance: no auditor_verdict event yet`
 
-You skipped step 5. `advance.mjs` requires a pass `auditor_verdict` for
+You skipped step 6. `advance.mjs` requires a pass `auditor_verdict` for
 the from-phase before it will append a `phase_transition`. In a real
 project the auditor specialist produces this; in this walkthrough we
 synthesize it via `persistVerdict`.
 
 ### `ERROR: phase 'phase-a' cannot advance: auditor verdict is "block"`
 
-Step 5 produced a block verdict. Re-run step 5 with `verdict: "pass"`.
+Step 6 produced a block verdict. Re-run step 6 with `verdict: "pass"`.
 `advance.mjs` uses the latest verdict — a re-audit supersedes the earlier
 one without needing to clear state.
 

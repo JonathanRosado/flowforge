@@ -102,6 +102,15 @@ function overlayHelloPhases(tempdir) {
     join(HELLO_EXAMPLE, "verifiers", "without-groundtruth", "hello.mjs"),
     join(tempdir, "verifiers", "without-groundtruth", "hello.mjs"),
   );
+  // The example ships a hand-authored PLAN.md, so it bypasses the interview
+  // gate that advance.mjs enforces on the first phase_transition. The skip
+  // event is part of the example's semantics, not a test hack.
+  appendEvent(join(tempdir, "STATE.jsonl"), {
+    phase: "_interview",
+    event_type: "interview_skipped",
+    owner: "test",
+    extra: { reason: "hello-phases example uses hand-authored PLAN.md", plan_md_source: "example" },
+  });
 }
 
 // Shapes a pass verdict for the named phase with valid cross-vendor

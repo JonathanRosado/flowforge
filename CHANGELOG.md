@@ -1,5 +1,81 @@
 # Changelog
 
+## 1.1.0 — 2026-04-21
+
+Adds the **interview phase** — the one-shot upfront conversation that
+front-loads every human decision into a PLAN.md with machine-verifiable
+gates. After the interview closes, the rest of the run is autonomous
+(no mid-phase human checkpoints, by design).
+
+### What ships
+
+- `scripts/interview.mjs` — CLI backend with nine subcommands (`start`,
+  `question`, `answer`, `draft-phase`, `probe`, `complete`, `abandon`,
+  `skip`, `resume`). Writes every Q&A, draft, and probe to `STATE.jsonl`
+  for full auditability. `complete` validates invariants (every phase
+  has a gate; every `ralph_able` deliverable has a verifier; every
+  low-confidence phase has a confirmed probe) and renders `PLAN.md`
+  atomically. Deliverables that exceed the 4KB ledger-line ceiling spill
+  to `<stateDir>/artifacts/interview/<phase-id>.deliverables.json`.
+- `skills/interviewer/SKILL.md` — conversational protocol: elicit scope,
+  decompose into phases, grill on Ralph-ability ("if I claimed this phase
+  was done, what command returns 0 iff I'm right?"), draft gates with
+  calibrated confidence, probe low-confidence gates against concrete
+  examples, refuse to close on non-verifiable phases (abandon honestly
+  instead of hallucinating).
+- `commands/interview.md` — `/flowforge:interview [<dir>]` slash command;
+  runs a `resume` preflight then invokes the `interviewer` skill.
+- `scripts/advance.mjs` — first `phase_transition` now refuses unless the
+  log carries `interview_complete` or `interview_skipped`. Subsequent
+  transitions are unaffected (gate fires once). `interview_abandoned`
+  keeps advance blocked with a dedicated remediation message.
+- `scripts/init.mjs` — updated "Next:" hint points at `/flowforge:interview`;
+  hand-authored workflow documented via `interview.mjs skip`.
+- `scripts/validate-plugin.mjs` — adds `interviewer` to the required-skill
+  set with partition `{requires: [Read, Write, Edit, Bash], forbids: [Task]}`.
+- `examples/hello-phases/` — walkthrough updated to include `interview.mjs
+  skip` between init and dispatch (the example ships a hand-authored
+  PLAN.md, so skip is the correct flow). `trace.jsonl` regenerated.
+
+### Event types added
+
+- `interview_started` — workspace + initial goal.
+- `interview_question` / `interview_answer` — Q&A Q-ids, topic taxonomy,
+  dialogue-vs-direct mode, turn count.
+- `interview_draft_phase` — per-phase proposal with `phase_id`, `name`,
+  `gate`, `confidence`, optional `description`, optional inline or
+  artifact-spilled `deliverables`.
+- `interview_probe` — concrete gate scenarios the user confirmed.
+- `interview_complete` — PLAN.md path + `phase_count` + observed minimum
+  confidence. Unblocks `advance.mjs`.
+- `interview_abandoned` — with `reason` and optional `suggested_tool`.
+  Blocks `advance.mjs`.
+- `interview_skipped` — with `reason` and `plan_md_source` (one of
+  `hand-authored` / `imported` / `example`). Unblocks `advance.mjs`.
+
+### Tests
+
+- `tests/interview.test.mjs` — 26 new tests covering lifecycle CLI,
+  validation paths, artifact spill, programmatic API, and all four
+  advance-gate branches (missing, complete, skipped, abandoned, and the
+  "first-only, idempotent after" invariant).
+- Existing tests updated to seed `interview_skipped` where they exercise
+  advance without going through the interview (integration, cross-ref,
+  example-runs).
+
+### Backward compatibility
+
+- Projects with a pre-existing `phase_transition` on the log bypass the
+  interview gate trivially (the gate only fires on the *first* transition).
+- Projects with a hand-authored PLAN.md and no prior transitions can
+  bypass the gate with `node scripts/interview.mjs skip --workspace <dir>
+  --reason <why>`. The bypass is logged, so it stays visible in `diagnose`
+  / `resume`.
+- Validator: `interviewer` is required. Projects that deleted the skill
+  directory will fail structural validation.
+
+---
+
 ## 1.0.0 — 2026-04-20
 
 First shippable release. Completes the four-phase build plan (A–D).

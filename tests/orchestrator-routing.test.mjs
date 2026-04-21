@@ -10,8 +10,16 @@ const REPO_ROOT = join(__dirname, "..");
 const ORCH_PATH = join(REPO_ROOT, "agents", "flowforge-orchestrator.md");
 const SKILLS_DIR = join(REPO_ROOT, "skills");
 
-// Expected specialist skills — the plan fixes these four.
+// Expected specialist skills — the plan fixes these four as routable by the
+// orchestrator. Each one maps to a work type the orchestrator dispatches.
 const EXPECTED_SKILLS = ["builder", "auditor", "ralph-runner", "researcher"];
+
+// Non-routable skills operate outside the orchestrator's phase-dispatch loop
+// (bootstrap, out-of-band utilities). They must exist in skills/ but must NOT
+// appear in the routing table — the orchestrator never dispatches them.
+// interviewer runs once at project bootstrap via /flowforge:interview, before
+// the phase graph exists; routing it would be a category error.
+const NON_ROUTABLE_SKILLS = ["interviewer"];
 
 function splitFrontmatter(text) {
   if (!text.startsWith("---")) {
@@ -181,12 +189,15 @@ test("every skill name referenced in routing table has a matching SKILL.md", () 
     const skillPath = join(SKILLS_DIR, s, "SKILL.md");
     assert.ok(existsSync(skillPath), `routing table references "${s}" but ${skillPath} is missing`);
   }
-  // And every existing skill directory should be referenced — otherwise the
-  // orchestrator has an orphan specialist.
+  // And every existing routable skill directory should be referenced —
+  // otherwise the orchestrator has an orphan specialist. Non-routable skills
+  // (e.g. interviewer, which runs at bootstrap before phases exist) are
+  // exempt; see NON_ROUTABLE_SKILLS above.
   const existingSkills = readdirSync(SKILLS_DIR, { withFileTypes: true })
     .filter(d => d.isDirectory())
     .map(d => d.name);
   for (const s of existingSkills) {
+    if (NON_ROUTABLE_SKILLS.includes(s)) continue;
     assert.ok(
       tableSkills.has(s),
       `skill "${s}" exists at ${join(SKILLS_DIR, s)} but is not referenced in the routing table`,

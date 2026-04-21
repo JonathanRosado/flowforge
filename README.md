@@ -1,4 +1,4 @@
-![version: 0.1.0](https://img.shields.io/badge/version-0.1.0-blue) ![node: 20+](https://img.shields.io/badge/node-%E2%89%A520-brightgreen) ![status: alpha](https://img.shields.io/badge/status-alpha-orange)
+![version: 1.1.0](https://img.shields.io/badge/version-1.1.0-blue) ![node: 20+](https://img.shields.io/badge/node-%E2%89%A520-brightgreen) ![status: stable](https://img.shields.io/badge/status-stable-brightgreen)
 
 # flowforge
 
@@ -11,11 +11,14 @@ Under the hood, it ships an append-only event log at
 `<workspace>/.flowforge/STATE.jsonl`, a `PLAN.md` phase-graph loader, a
 Ralph convergence loop (iterates a verifier script until it exits 0), a gate
 runner (executes `gates/<name>.sh`), a verifier library with enforced
-directory-boundary separation, and an orchestrator agent that routes
+directory-boundary separation, an upfront **interview** phase that front-loads
+every human decision into a PLAN.md with machine-verifiable gates (so the
+rest of the run is autonomous), and an orchestrator agent that routes
 phase-work to four specialist skills: **builder**, **auditor**,
-**ralph-runner**, **researcher**. Flowforge runs standalone; it can also
-compose with [cowork](https://github.com/JonathanRosado/cowork) so specialists
-dispatch Codex via cowork's `codex_task` MCP tool for heavy reasoning.
+**ralph-runner**, **researcher**. A fifth skill, **interviewer**, runs once
+at project bootstrap. Flowforge runs standalone; it can also compose with
+[cowork](https://github.com/JonathanRosado/cowork) so specialists dispatch
+Codex via cowork's `codex_task` MCP tool for heavy reasoning.
 
 ---
 
@@ -71,13 +74,18 @@ cp examples/hello-phases/gates/*.sh "$WS/gates/"
 cp examples/hello-phases/verifiers/without-groundtruth/hello.mjs \
    "$WS/verifiers/without-groundtruth/hello.mjs"
 
-# 3. routing decision + gate + Ralph loop
+# 3. skip the interview (example ships a hand-authored PLAN.md — in a real
+#    project you'd run '/flowforge:interview "$WS"' here instead; see below)
+node scripts/interview.mjs skip --workspace "$WS" \
+  --reason "hand-authored example" --source example
+
+# 4. routing decision + gate + Ralph loop
 node scripts/dispatch.mjs "Phase A — setup" --workspace "$WS"
 node scripts/gate.mjs setup --workspace "$WS"
 node scripts/ralph.mjs "$WS/verifiers/without-groundtruth/hello.mjs" \
   --workspace "$WS" --phase phase-b --max-iter 3
 
-# 4. synthesize the auditor verdict (normally a Codex blind-review does this)
+# 5. synthesize the auditor verdict (normally a Codex blind-review does this)
 node -e '
 import("./scripts/lib/cross-ref.mjs").then(({persistVerdict, mintCrossRef}) => {
   const ref = mintCrossRef({phase:"phase-a", event_type:"blind_review", caller:"auditor"});
@@ -90,10 +98,11 @@ import("./scripts/lib/cross-ref.mjs").then(({persistVerdict, mintCrossRef}) => {
 });
 '
 
-# 5. advance — emits phase_transition (refuses without the pass verdict above)
+# 6. advance — emits phase_transition (refuses without both the pass verdict
+#    above AND an interview_complete/interview_skipped event on the log)
 node scripts/advance.mjs phase-a phase-b --workspace "$WS"
 
-# 6. inspect what happened
+# 7. inspect what happened
 cat "$WS/STATE.jsonl"
 ```
 
@@ -110,9 +119,11 @@ relative paths are rejected at resolve time.
 
 ### To build your own project
 
-Once you've run the example, see
-[`docs/authoring-guide.md`](docs/authoring-guide.md) for how to author
-`PLAN.md`, gate scripts, and verifiers for a real multi-phase project.
+Run `/flowforge:init <dir>` then `/flowforge:interview <dir>`. The interviewer skill will elicit your project scope, decompose it into phases, grill you on Ralph-ability (every phase must name a concrete verifier — `npm test`, `cargo build`, a grep, a lint), probe any low-confidence gates against concrete examples, and write a PLAN.md in which every phase has a machine-verifiable gate. After that, the rest of the run is autonomous — no mid-phase human checkpoints.
+
+If your project genuinely can't be decomposed into machine-verifiable phases upfront (exploratory research, open-ended UX work), the interviewer will abandon honestly and tell you flowforge is not the right tool; the plugin refuses to hallucinate gates.
+
+See [`docs/authoring-guide.md`](docs/authoring-guide.md) for hand-authoring `PLAN.md`, gate scripts, and verifiers when you prefer to skip the interview.
 
 ### Requirements
 
@@ -146,9 +157,7 @@ Flowforge is built around four load-bearing primitives:
    `gates/<name>.sh`; surfaces the script's `# REMEDIATION:` comment when
    the gate blocks.
 
-On top of those sit the **orchestrator** (`agents/flowforge-orchestrator.md`)
-and four **specialist skills** (`builder`, `auditor`, `ralph-runner`,
-`researcher`) that route and execute phase-work.
+On top of those sit the **orchestrator** (`agents/flowforge-orchestrator.md`), four **specialist skills** (`builder`, `auditor`, `ralph-runner`, `researcher`) that route and execute phase-work, plus the **interviewer** skill that runs once at project bootstrap to produce PLAN.md.
 
 ![flowforge architecture](docs/architecture.png)
 
@@ -235,6 +244,7 @@ Flowforge and cowork are **siblings, not parent-child**:
 | Command | Purpose |
 |---|---|
 | `/flowforge:init <dir> [--force]` | Bootstrap a project: copies `PLAN-template.md`, creates `STATE.jsonl`, `gates/`, `verifiers/{training-time,inference-time,without-groundtruth}/` with README scaffolding. |
+| `/flowforge:interview [<dir>]` | Run the upfront interview — drives the conversation that produces a PLAN.md with a machine-verifiable gate on every phase. Run once, at project bootstrap; the rest of the flow is autonomous. |
 | `/flowforge:diagnose` | Scan `STATE.jsonl` tail for stuck phases, repeated gate blocks, exhausted Ralph loops, budget overruns. |
 | `/flowforge:resume` | Inspect the log tail, identify the current phase, restart from the last completed gate. |
 | `/flowforge:budget` | Cost rollup per phase (tokens from Claude + declared `$` cost of external jobs). |
@@ -244,10 +254,11 @@ Script-level entry points (used by commands and directly by the orchestrator):
 | Script | Purpose |
 |---|---|
 | `scripts/init.mjs <dir> [--force]` | Backing implementation of `/flowforge:init`. |
+| `scripts/interview.mjs <subcommand> [--workspace DIR] ...` | Interview lifecycle CLI: `start`, `question`, `answer`, `draft-phase`, `probe`, `complete`, `abandon`, `skip`, `resume`. The `skip` subcommand bypasses the interview gate for hand-authored PLAN.md workflows. |
 | `scripts/dispatch.mjs <phase> [--force <specialist>] [--dry-run]` | Routing decision: picks a specialist per PLAN.md, emits `specialist_dispatch`. |
 | `scripts/gate.mjs <gate-name> [--phase NAME]` | Runs `gates/<name>.sh`, emits `gate_pass` / `gate_block` with remediation. |
 | `scripts/ralph.mjs <verifier-path> [--max-iter N] [--phase NAME]` | Runs Ralph loop until convergence or exhaustion. |
-| `scripts/advance.mjs <from-phase> <to-phase>` | Validates the auditor verdict and emits `phase_transition`. |
+| `scripts/advance.mjs <from-phase> <to-phase>` | Validates the auditor verdict and emits `phase_transition`. Refuses the first transition unless `interview_complete` or `interview_skipped` is on the log. |
 | `scripts/check-verifier-boundaries.sh` | Grep-based check that `inference-time/` verifiers don't import from `training-time/` (and vice versa). |
 
 All scripts honor `FLOWFORGE_STATE_DIR` for the event log location (same
@@ -286,11 +297,6 @@ convention as cowork's `COWORK_STATE_DIR`).
 
 ## Project status
 
-Flowforge is at **v0.1.0 (alpha)**. The full loop (init, dispatch, gate,
-Ralph, auditor-verdict persistence, advance) works end-to-end — the
-`hello-phases` example runs green under `node --test tests/*.test.mjs`.
-CI, the structural validator, and the cross-ref normalization described
-in the Phase B carry-forward are still in progress.
+Flowforge is at **v1.1.0 (stable)**. The full loop (init, interview, dispatch, gate, Ralph, auditor-verdict persistence, advance) works end-to-end with 365 passing tests under `node --test tests/*.test.mjs` and the structural validator reports 100%. The `hello-phases` example runs green.
 
-See [`PLAN.md`](PLAN.md) for the authoritative build state; this plugin
-eats its own dog food.
+See [`PLAN.md`](PLAN.md) for the authoritative build state; this plugin eats its own dog food.

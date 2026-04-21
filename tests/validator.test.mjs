@@ -63,6 +63,7 @@ function scaffoldGoodPlugin(root) {
     ["auditor", ["Read"]],
     ["ralph-runner", ["Read", "Bash"]],
     ["researcher", ["Read", "Write"]],
+    ["interviewer", ["Read", "Write", "Edit", "Bash"]],
   ]) {
     const dir = join(root, "skills", name);
     mkdirSync(dir, { recursive: true });

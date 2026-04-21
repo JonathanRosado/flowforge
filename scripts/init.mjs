@@ -395,7 +395,13 @@ export async function runInit({ targetDir, force = false, stdoutWrite, stderrWri
   out(`  verifiers/     -> ${join(target, "verifiers")}\n`);
   // Shell-quote the target in the next-step hint so a spaced path copy-pastes correctly.
   const shellQuoted = `'${target.replace(/'/g, "'\\''")}'`;
-  out(`\nNext: edit PLAN.md to describe your phases, then run 'node scripts/gate.mjs <name> --workspace ${shellQuoted}'.\n`);
+  out(
+    `\nNext: run '/flowforge:interview ${shellQuoted}' to drive the upfront interview ` +
+      `that produces a PLAN.md with a machine-verifiable gate on every phase. ` +
+      `If you prefer to hand-author PLAN.md, edit it directly and then bypass ` +
+      `the interview gate with 'node scripts/interview.mjs skip --workspace ${shellQuoted} ` +
+      `--reason hand-authored'.\n`,
+  );
   return 0;
 }
 
