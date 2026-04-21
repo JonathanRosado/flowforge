@@ -55,9 +55,20 @@ The orchestrator runs the gate *before* dispatching you — `gate_pass` or `gate
      "deliverables_covered": [ "<name>", ... ],
      "deliverables_missing": [ "<name>", ... ],
      "remediation": "<string or null>",
+     "deferred": [
+       { "finding_id": "<id>", "severity": "HIGH", "rationale": "<why-safe-to-defer>" },
+       ...
+     ],
      "review_full_text": "<the full codex_task review body>"
    }
    ```
+
+   The `deferred` field is how pass verdicts carry-forward HIGH findings per the Phase A precedent. Rules (validateVerdict enforces all of these):
+   - On a `pass` verdict with `codex_high_count === 0`, `deferred` is omitted or `null`.
+   - On a `pass` verdict with `codex_high_count > 0`, `deferred` is a non-null array whose length equals `codex_high_count`. Every entry has `severity: "HIGH"` — one per reported HIGH, no more, no fewer. **Do not mix MEDIUM entries into `deferred`.** The array is an accounting of deferred HIGH debt specifically; anything else widens the array past `codex_high_count` and the validator will reject it. (Noted MEDIUM findings belong in the blind-review artifact — they are already preserved there.)
+   - BLOCKER findings CANNOT be deferred. A verdict with any unresolved BLOCKER must be `"block"`, and any `deferred[i].severity` that isn't exactly `"HIGH"` is rejected on a pass.
+   - `finding_id` must be unique across the `deferred` array — duplicate IDs would let an auditor under-report HIGHs (e.g., `codex_high_count: 2`, `deferred: [{H-1, HIGH, …}, {H-1, HIGH, …}]` pretends two HIGHs are deferred when only one really is). The validator rejects duplicates.
+   - `rationale` is the audit-trail string — diagnose/resume surfaces it later, so it should name the deferring phase/carry-forward target (e.g. `"defer to Phase D: validator port tracks it"`).
    **Required fields on any `pass` verdict** (orchestrator rejects the verdict and records a protocol violation if either is missing or null):
 
    - `codex_dispatch_id` — the job id returned by `mcp__plugin_cowork_codex__codex_task`. This is the value that appears at `extra.job_id` on cowork's `codex_dispatch_complete` ledger row and is the stable handle into cowork's ledger.
@@ -69,7 +80,9 @@ The orchestrator runs the gate *before* dispatching you — `gate_pass` or `gate
 
 - `gate_pass` for the phase's gate exists in the tail and is newer than every `gate_block` for the same gate.
 - Each deliverable named in `PLAN.md`'s phase table has a matching `*_complete` event with `phase` set to the same phase name.
-- No `BLOCKER` findings from the blind review (HIGH/MEDIUM can be deferred with documented notes, per the Phase A precedent — see `PLAN.md` "Carry-forward" section).
+- No `BLOCKER` findings from the blind review — BLOCKER always blocks.
+- HIGH findings are EITHER resolved (count=0) OR every one of them is carry-forwarded via the `deferred` array (see schema above, severity strictly "HIGH"). The orchestrator rejects a pass verdict with `codex_high_count > 0` and no matching `deferred` array — silent HIGH drift is a protocol violation, not a pass. This matches the Phase A precedent (`PLAN.md` "Carry-forward" section) while making the deferral machine-checkable.
+- MEDIUM findings don't block and are NOT represented in `deferred`. The blind-review artifact retains them for later review.
 
 Anything else is a `block`. Return the blocker list and the remediation hint from the gate script; do not attempt fixes.
 

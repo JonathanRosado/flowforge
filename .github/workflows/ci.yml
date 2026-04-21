@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Minimum-permissions stance: contents:read is enough for checkout + setup-node.
+# Every unspecified scope becomes `none` once we set one explicitly.
+permissions:
+  contents: read
+
+# Cancel stale runs for the same branch/PR so a fast-follow commit doesn't
+# queue behind the prior run. Workflow-scoped; other workflows are unaffected.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: node-${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    strategy:
+      # Don't hide a failure on one Node line behind a failure on the other.
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        # actions/checkout v4.3.1 — 2025-11-17
+        # SHA-pinned to defeat the CVE-2025-30066 / CVE-2026-33634 class of
+        # retagging attacks. Refresh with:
+        #   git ls-remote https://github.com/actions/checkout 'refs/tags/v4.3.1^{}'
+        # (quote the ^{} — unquoted it expands as shell syntax on some hosts).
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Node
+        # actions/setup-node v4.4.0 — 2025-04-14
+        # Refresh with:
+        #   git ls-remote https://github.com/actions/setup-node 'refs/tags/v4.4.0^{}'
+        # (quote the ^{} — unquoted it expands as shell syntax on some hosts).
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+          check-latest: false
+
+      - name: Show runtime
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          # Expand the glob in bash rather than relying on Node's glob handling
+          # (which differs between Node 20 and 22 — Node 22 supports glob
+          # patterns natively, Node 20 expects paths).
+          shopt -s nullglob
+          files=(tests/*.test.mjs)
+          if ((${#files[@]} == 0)); then
+            echo "::error::No test files matched tests/*.test.mjs"
+            exit 1
+          fi
+          node --test "${files[@]}"
+
+      - name: Validate plugin
+        # Validator exits 1 on any load-bearing failure, 0 otherwise. The
+        # --json flag is available for machine-readable output if future CI
+        # steps want to score the advisory-only failures separately.
+        run: node scripts/validate-plugin.mjs
+
+      - name: Verifier boundary gate
+        # Crown-jewel invariant: inference-time verifiers MUST NOT import
+        # from training-time. `gates/verifier-boundaries.sh` exits non-zero
+        # on the first violation.
+        run: gates/verifier-boundaries.sh

@@ -262,6 +262,177 @@ test("tailEvents on missing file returns []", () => {
   }
 });
 
+// ---- Phase A carry-forward #2: legacy v1 normalize-on-read ----
+
+test("legacy v1 normalize-on-read: record with `ts`-only gets canonical `timestamp`", () => {
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    const legacy = {
+      ts: "2024-05-01T10:00:00.000Z",
+      phase: "A",
+      event_type: "legacy_ts_only",
+      owner: "o",
+    };
+    writeFileSync(file, JSON.stringify(legacy) + "\n");
+    const events = readEvents(file);
+    assert.equal(events.length, 1);
+    const e = events[0];
+    assert.equal(e.schema_version, 1);
+    assert.equal(e.timestamp, "2024-05-01T10:00:00.000Z");
+    // `ts` must be removed so downstream readers see exactly one canonical
+    // field. A rogue consumer reading both would double-count.
+    assert.equal("ts" in e, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy v1 normalize-on-read: both `ts` and `timestamp` prefers `timestamp` and drops `ts`", () => {
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    const both = {
+      ts: "2023-01-01T00:00:00.000Z",
+      timestamp: "2024-06-15T12:00:00.000Z",
+      phase: "A",
+      event_type: "legacy_both",
+      owner: "o",
+    };
+    writeFileSync(file, JSON.stringify(both) + "\n");
+    const events = readEvents(file);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].timestamp, "2024-06-15T12:00:00.000Z");
+    assert.equal("ts" in events[0], false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy v1 normalize-on-read: record with both `ts` AND `timestamp` DIFFERING — `timestamp` wins, `ts` dropped", () => {
+  // Explicit negative test per lead review: even when the two fields disagree
+  // (human-edited ledger, or a double-writer that got out of sync), the rule
+  // is `timestamp` wins and `ts` is dropped. No newest-wins heuristic — that
+  // would add hidden policy. The `ts` value is discarded entirely, not
+  // preserved as a side field.
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    const divergent = {
+      ts: "2020-12-31T00:00:00.000Z", // intentionally older; must NOT win
+      timestamp: "2025-06-15T12:00:00.000Z", // newer; MUST win
+      phase: "A",
+      event_type: "legacy_divergent",
+      owner: "o",
+    };
+    writeFileSync(file, JSON.stringify(divergent) + "\n");
+    const events = readEvents(file);
+    assert.equal(events.length, 1);
+    const e = events[0];
+    assert.equal(e.timestamp, "2025-06-15T12:00:00.000Z");
+    assert.equal("ts" in e, false);
+    // schema_version preserved at 1 per lead guidance (never auto-upgraded).
+    assert.equal(e.schema_version, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy v1 normalize-on-read: v2 record unaffected (no normalization triggered)", () => {
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    // Mix: one legacy v1 with `ts`, one modern v2 with `timestamp`.
+    const legacy = {
+      ts: "2024-01-01T00:00:00.000Z",
+      phase: "A",
+      event_type: "legacy",
+      owner: "o",
+    };
+    writeFileSync(file, JSON.stringify(legacy) + "\n");
+    appendEvent(file, { phase: "A", event_type: "modern", owner: "o" });
+
+    const events = readEvents(file);
+    assert.equal(events.length, 2);
+    assert.equal(events[0].schema_version, 1);
+    assert.equal(events[0].timestamp, "2024-01-01T00:00:00.000Z");
+    assert.equal("ts" in events[0], false);
+    assert.equal(events[1].schema_version, SCHEMA_VERSION);
+    assert.equal("ts" in events[1], false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy v1 normalize-on-read: tailEvents sort works on normalized legacy records", () => {
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    // Two legacy records with `ts` only, one out-of-order relative to insertion.
+    const a = {
+      ts: "2024-01-02T00:00:00.000Z",
+      phase: "A",
+      event_type: "legacy_a",
+      owner: "o",
+    };
+    const b = {
+      ts: "2024-01-01T00:00:00.000Z",
+      phase: "A",
+      event_type: "legacy_b",
+      owner: "o",
+    };
+    writeFileSync(file, JSON.stringify(a) + "\n" + JSON.stringify(b) + "\n");
+    // Any consumer that sorted by `timestamp` would previously get NaN
+    // for these records; after normalization, `.timestamp` is populated.
+    const events = readEvents(file);
+    for (const e of events) {
+      const t = new Date(e.timestamp).getTime();
+      assert.ok(Number.isFinite(t), "timestamp must parse to a finite number");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy v1 normalize-on-read: detection still rejects garbage (no upgrade to v1)", () => {
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    // Record with ONLY `ts`, no event_type/phase/owner → not a legitimate v1,
+    // must be dropped by looksLikeLegacyV1.
+    writeFileSync(file, JSON.stringify({ ts: "2024-01-01T00:00:00.000Z" }) + "\n");
+    const events = readEvents(file);
+    assert.equal(events.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy v1 detection rejects records missing phase/owner (blind-review MEDIUM)", () => {
+  // Blind review flagged that `{timestamp, event_type}` alone was upgraded
+  // to schema_version=1 despite missing core structural fields. Tightened
+  // looksLikeLegacyV1 to require phase + owner too; these records must now
+  // be dropped rather than silently elevated.
+  const dir = mkTmp();
+  const file = join(dir, "STATE.jsonl");
+  try {
+    const ghosts = [
+      { timestamp: "2024-01-01T00:00:00.000Z", event_type: "ghost_no_phase_or_owner" },
+      { timestamp: "2024-01-01T00:00:00.000Z", event_type: "ghost_phase_only", phase: "A" },
+      { timestamp: "2024-01-01T00:00:00.000Z", event_type: "ghost_owner_only", owner: "o" },
+      { ts: "2024-01-01T00:00:00.000Z", event_type: "ghost_ts_no_phase_or_owner" },
+    ];
+    writeFileSync(
+      file,
+      ghosts.map((g) => JSON.stringify(g)).join("\n") + "\n",
+    );
+    const events = readEvents(file);
+    assert.equal(events.length, 0, "all ghost records must be dropped");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("concurrent-writer atomicity: 10 procs * 100 entries = 1000 uncorrupted lines", async (t) => {
   const dir = mkTmp();
   const file = join(dir, "STATE.jsonl");

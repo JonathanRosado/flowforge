@@ -28,20 +28,24 @@ function readEvents(ws) {
     .map((e) => ({ ...e, ...(e.extra ?? {}) }));
 }
 
-test("gate pass: exit 0 logs gate_pass event", async () => {
+test("gate pass: emits gate_start + gate_pass events sharing run_id", async () => {
   const ws = setupWorkspace();
   writeGate(ws, "green", "#!/usr/bin/env bash\nexit 0\n");
   const code = await runGate({ gateName: "green", workspaceRoot: ws, phase: "A" });
   assert.equal(code, 0);
   const events = readEvents(ws);
-  assert.equal(events.length, 1);
-  assert.equal(events[0].event_type, "gate_pass");
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event_type, "gate_start");
   assert.equal(events[0].phase, "A");
   assert.equal(events[0].owner, "gate-runner");
   assert.equal(events[0].gate_name, "green");
+  assert.match(events[0].run_id, /^g_\d{8}_\d{6}_[0-9a-f]{6}$/);
+  assert.equal(events[1].event_type, "gate_pass");
+  assert.equal(events[1].gate_name, "green");
+  assert.equal(events[1].run_id, events[0].run_id);
 });
 
-test("gate block: non-zero exit logs gate_block with stderr + remediation", async () => {
+test("gate block: emits gate_start + gate_block with stderr + remediation", async () => {
   const ws = setupWorkspace();
   const body = `#!/usr/bin/env bash
 # REMEDIATION: fix the broken thing by running make repair
@@ -52,13 +56,16 @@ exit 7
   const code = await runGate({ gateName: "red", workspaceRoot: ws, phase: "B" });
   assert.equal(code, 7);
   const events = readEvents(ws);
-  assert.equal(events.length, 1);
-  const [e] = events;
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event_type, "gate_start");
+  assert.equal(events[0].gate_name, "red");
+  const e = events[1];
   assert.equal(e.event_type, "gate_block");
   assert.equal(e.gate_name, "red");
   assert.equal(e.exit_code, 7);
   assert.match(e.stderr_preview, /something went wrong/);
   assert.equal(e.remediation, "fix the broken thing by running make repair");
+  assert.equal(e.run_id, events[0].run_id);
 });
 
 test("gate block without remediation: event has null remediation", async () => {
@@ -67,8 +74,38 @@ test("gate block without remediation: event has null remediation", async () => {
   const code = await runGate({ gateName: "plain", workspaceRoot: ws, phase: null });
   assert.equal(code, 1);
   const events = readEvents(ws);
-  assert.equal(events[0].event_type, "gate_block");
-  assert.equal(events[0].remediation, null);
+  const block = events.find((e) => e.event_type === "gate_block");
+  assert.ok(block);
+  assert.equal(block.remediation, null);
+  const start = events.find((e) => e.event_type === "gate_start");
+  assert.ok(start);
+  assert.equal(block.run_id, start.run_id);
+});
+
+test("explicit runId is propagated to all gate events", async () => {
+  const ws = setupWorkspace();
+  writeGate(ws, "ok", "#!/usr/bin/env bash\nexit 0\n");
+  const code = await runGate({
+    gateName: "ok",
+    workspaceRoot: ws,
+    phase: "A",
+    runId: "g_supplied_test_id",
+  });
+  assert.equal(code, 0);
+  const events = readEvents(ws);
+  assert.equal(events[0].run_id, "g_supplied_test_id");
+  assert.equal(events[1].run_id, "g_supplied_test_id");
+});
+
+test("gate_error carries run_id but no gate_start (preflight failure)", async () => {
+  const ws = setupWorkspace();
+  const code = await runGate({ gateName: "missing", workspaceRoot: ws, phase: "A" });
+  assert.notEqual(code, 0);
+  const events = readEvents(ws);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event_type, "gate_error");
+  assert.equal(events[0].reason, "script_missing");
+  assert.match(events[0].run_id, /^g_\d{8}_\d{6}_[0-9a-f]{6}$/);
 });
 
 test("missing gate script: loud error + gate_error event, no execution", async () => {

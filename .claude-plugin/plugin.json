@@ -1,7 +1,7 @@
 {
   "name": "flowforge",
-  "version": "0.1.0",
-  "description": "Long-horizon phase-graph + Ralph-loop orchestration for Claude Code. Phase A primitives: STATE.jsonl event log, PLAN.md loader, Ralph loop, gate runner.",
+  "version": "1.0.0",
+  "description": "Long-horizon phase-graph + Ralph-loop orchestration for Claude Code. Append-only STATE.jsonl event log, PLAN.md phase-graph loader, iteration loop primitive with budgets, gate runner, directory-enforced verifier library, routing orchestrator agent + specialist skills (builder/auditor/ralph-runner/researcher), diagnose/resume/budget commands, structural validator + CI. Composes with cowork's codex_task MCP for heavy-reasoning dispatch; boots without cowork (degrades gracefully).",
   "author": {
     "name": "Jonathan Rosado",
     "url": "https://github.com/JonathanRosado"

@@ -308,13 +308,21 @@ export class VerdictValidationError extends Error {
 //   (c) `verdict`, `phase`, `gate_name` must be present and non-empty.
 //   (d) pass verdicts MUST be self-consistent with the gate + blind-review
 //       signals: `gate_exit_code` (if present) must be 0, and
-//       `codex_blocker_count` / `codex_high_count` (if present) must be 0.
+//       `codex_blocker_count` (if present) must be 0.
 //       A "pass" with a failing gate or blind-review blockers is a
 //       protocol violation — advance.mjs would otherwise transition on
 //       contradictory data. Values left null/undefined pass-through, so
 //       callers that genuinely don't have a gate context can still emit
 //       a pass (rare path; typically the orchestrator runs the gate
 //       before the auditor and always populates these).
+//   (e) `codex_high_count` on a pass verdict MAY be > 0 iff the verdict
+//       carries a `deferred` array that explicitly documents every HIGH
+//       being carry-forwarded (length === codex_high_count, each entry
+//       names finding_id + severity="HIGH" + rationale). This matches the
+//       Phase A "Carry-forward" precedent (skills/auditor/SKILL.md §3)
+//       that explicitly permits deferring HIGH/MEDIUM with documented
+//       notes. Without a matching `deferred` array, HIGH findings still
+//       block — silent HIGH-count drift on pass verdicts is rejected.
 //
 // Throws VerdictValidationError on failure (hard signal for orchestrator
 // + init-builder's advance.mjs integration). Returns the verdict
@@ -396,13 +404,93 @@ export function validateVerdict(verdict) {
         { field: "codex_blocker_count", verdict },
       );
     }
+    // `deferred` on a zero-HIGH pass is a protocol violation: the array is
+    // defined to be an accounting of carry-forwarded HIGH debt, so a
+    // non-empty deferred on a codex_high_count=0 pass either (a) silently
+    // manufactures debt that wasn't in the blind review or (b) signals the
+    // auditor lost track of its own counts. Either way, the verdict is
+    // malformed. The symmetric check lives outside the `>0` branch so the
+    // rule is enforced regardless of the count path.
+    if (
+      (codex_high_count == null || codex_high_count === 0) &&
+      verdict.deferred !== undefined &&
+      verdict.deferred !== null
+    ) {
+      if (!Array.isArray(verdict.deferred) || verdict.deferred.length > 0) {
+        throw new VerdictValidationError(
+          `validateVerdict: pass verdict with codex_high_count=${JSON.stringify(codex_high_count)} must have deferred=null or omitted; got ${JSON.stringify(verdict.deferred).slice(0, 120)}. ` +
+            "A non-empty deferred with zero HIGHs is a protocol violation (no debt to carry).",
+          { field: "deferred", verdict },
+        );
+      }
+    }
+
     if (codex_high_count != null && codex_high_count > 0) {
-      throw new VerdictValidationError(
-        `validateVerdict: pass verdicts require codex_high_count=0, got ${JSON.stringify(codex_high_count)}. ` +
-          "Blind-review HIGH findings must be resolved or explicitly carry-forwarded before advancing " +
-          "(see PLAN.md 'Carry-forward' precedent from Phase A).",
-        { field: "codex_high_count", verdict },
-      );
+      const deferred = verdict.deferred;
+      if (!Array.isArray(deferred)) {
+        throw new VerdictValidationError(
+          `validateVerdict: pass verdicts with codex_high_count=${JSON.stringify(codex_high_count)} require a verdict.deferred array carry-forwarding each HIGH finding. ` +
+            "See skills/auditor/SKILL.md §3 'What a pass requires' — HIGH findings must be either resolved or explicitly deferred with a rationale.",
+          { field: "deferred", verdict },
+        );
+      }
+      if (deferred.length !== codex_high_count) {
+        throw new VerdictValidationError(
+          `validateVerdict: verdict.deferred.length (${deferred.length}) must equal codex_high_count (${codex_high_count}). ` +
+            "Every HIGH finding reported by the blind review must be named in the deferred array.",
+          { field: "deferred", verdict },
+        );
+      }
+      const seenIds = new Set();
+      for (let i = 0; i < deferred.length; i += 1) {
+        const entry = deferred[i];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          throw new VerdictValidationError(
+            `validateVerdict: verdict.deferred[${i}] must be a plain object with { finding_id, severity, rationale }`,
+            { field: `deferred[${i}]`, verdict },
+          );
+        }
+        if (typeof entry.finding_id !== "string" || entry.finding_id.length === 0) {
+          throw new VerdictValidationError(
+            `validateVerdict: verdict.deferred[${i}].finding_id is required and must be a non-empty string`,
+            { field: `deferred[${i}].finding_id`, verdict },
+          );
+        }
+        // Uniqueness: duplicate IDs let an auditor pretend two HIGHs are
+        // deferred when only one is. Adversarial review flagged the count-
+        // only enforcement as an under-reporting vector; close it here.
+        if (seenIds.has(entry.finding_id)) {
+          throw new VerdictValidationError(
+            `validateVerdict: verdict.deferred[${i}].finding_id=${JSON.stringify(entry.finding_id)} is duplicated. ` +
+              "Every deferred finding must have a unique ID — repeats would under-report HIGH debt.",
+            { field: `deferred[${i}].finding_id`, verdict },
+          );
+        }
+        seenIds.add(entry.finding_id);
+        // Strict: only HIGH may appear in `deferred`. MEDIUM belongs in the
+        // blind-review artifact, not the count-accountable array. The
+        // earlier permissive rule created a doc/code split where the skill
+        // claimed MEDIUM entries were allowed but the length check rejected
+        // any shape that used them — adversarial review correctly flagged
+        // that as a protocol inconsistency.
+        if (entry.severity !== "HIGH") {
+          throw new VerdictValidationError(
+            `validateVerdict: verdict.deferred[${i}].severity must be "HIGH", got ${JSON.stringify(entry.severity)}. ` +
+              "The deferred array carries HIGH debt only — MEDIUM findings live in the blind-review artifact, BLOCKER must be fixed.",
+            { field: `deferred[${i}].severity`, verdict },
+          );
+        }
+        if (typeof entry.rationale !== "string" || entry.rationale.length === 0) {
+          throw new VerdictValidationError(
+            `validateVerdict: verdict.deferred[${i}].rationale is required and must be a non-empty string — ` +
+              "document why this HIGH is safe to defer so diagnose/resume can surface it later.",
+            { field: `deferred[${i}].rationale`, verdict },
+          );
+        }
+      }
+      // With `length === codex_high_count` enforced earlier and severity
+      // restricted to "HIGH" above, the HIGH-count invariant falls out
+      // naturally — no separate filter check needed.
     }
   }
 
@@ -436,6 +524,7 @@ export function persistVerdict(stateFile, verdict) {
     deliverables_covered,
     deliverables_missing,
     remediation,
+    deferred,
   } = verdict;
 
   // The 4KB ledger-line ceiling is enforced by state-log.mjs. We pass
@@ -453,6 +542,7 @@ export function persistVerdict(stateFile, verdict) {
     deliverables_covered: deliverables_covered ?? null,
     deliverables_missing: deliverables_missing ?? null,
     remediation: remediation ?? null,
+    deferred: deferred ?? null,
     status,
   };
 

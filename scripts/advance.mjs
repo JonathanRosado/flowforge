@@ -87,6 +87,12 @@ function verdictFromEvent(event) {
     deliverables_covered: ex.deliverables_covered ?? null,
     deliverables_missing: ex.deliverables_missing ?? null,
     remediation: ex.remediation ?? null,
+    // advance.mjs reconstructs the validator input from persisted state.
+    // `deferred` was added with Phase D carry-forward to let pass verdicts
+    // advance with documented HIGH deferrals; must round-trip through the
+    // ledger, not be dropped here. `null` remains the v0 default and is
+    // still valid for pass verdicts with codex_high_count=0.
+    deferred: ex.deferred ?? null,
   };
 }
 

@@ -2,23 +2,43 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync, readFileSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
+import { randomBytes } from "node:crypto";
 import { resolvePaths } from "./lib/paths.mjs";
 import { appendEvent } from "./lib/state-log.mjs";
 import { LineRingBuffer } from "./lib/line-ring-buffer.mjs";
 
 const OWNER = "gate-runner";
+
+// Mint a gate-scoped run_id so every event emitted by a single invocation
+// (gate_start, gate_pass|gate_block, gate_error on the hot path) shares one
+// correlation handle. Shape mirrors ralph.mjs's mintRunId for operator
+// familiarity — the only stable differentiator is the `g_` prefix vs `r_`.
+// Phase A blind-review carry-forward (gate-events-have-no-invocation-correlation):
+// additive field on all gate event types, never load-bearing for existing
+// callers that ignored extra fields.
+function mintGateRunId() {
+  const d = new Date();
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mi = String(d.getUTCMinutes()).padStart(2, "0");
+  const ss = String(d.getUTCSeconds()).padStart(2, "0");
+  return `g_${yyyy}${mm}${dd}_${hh}${mi}${ss}_${randomBytes(3).toString("hex")}`;
+}
 const REMEDIATION_RE = /^\s*#\s*REMEDIATION:\s*(.+?)\s*$/m;
 const STDERR_TAIL_LINES = 200;
 const STDERR_TAIL_MAX_LINE_BYTES = 512;
 const STDERR_PREVIEW_BYTES = 1024;
 
 function parseArgs(argv) {
-  const args = { gateName: null, workspaceRoot: process.cwd(), phase: null };
+  const args = { gateName: null, workspaceRoot: process.cwd(), phase: null, runId: null };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--workspace") args.workspaceRoot = argv[++i];
     else if (a === "--phase") args.phase = argv[++i];
+    else if (a === "--run-id") args.runId = argv[++i];
     else if (a === "--help" || a === "-h") args.help = true;
     else positional.push(a);
   }
@@ -27,10 +47,12 @@ function parseArgs(argv) {
 }
 
 function usage() {
-  return `Usage: gate.mjs <gate-name> [--phase NAME] [--workspace DIR]
+  return `Usage: gate.mjs <gate-name> [--phase NAME] [--workspace DIR] [--run-id ID]
 
 Reads <workspaceRoot>/gates/<gate-name>.sh and executes it.
-Exit 0 → logs gate_pass. Non-zero → logs gate_block with stderr + remediation.`;
+Exit 0 → logs gate_pass. Non-zero → logs gate_block with stderr + remediation.
+Every invocation mints a g_… run_id (unless --run-id is passed) and stamps it
+on gate_start + gate_pass|gate_block|gate_error events for correlation.`;
 }
 
 function extractRemediation(scriptText) {
@@ -117,7 +139,7 @@ function runGateChild(scriptPath, workspaceRoot, gateName) {
   });
 }
 
-export async function runGate({ gateName, workspaceRoot, phase }) {
+export async function runGate({ gateName, workspaceRoot, phase, runId = null }) {
   if (!gateName) {
     process.stderr.write(usage() + "\n");
     return 2;
@@ -126,6 +148,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
   const paths = resolvePaths(workspaceRoot);
   // state-log requires non-empty phase; fall back to a sentinel.
   const ph = phase ?? "_global";
+  const effectiveRunId = runId || mintGateRunId();
 
   if (!existsSync(paths.gatesDir)) {
     process.stderr.write(`ERROR: gates directory does not exist at ${paths.gatesDir}\n`);
@@ -133,7 +156,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
       phase: ph,
       event_type: "gate_error",
       owner: OWNER,
-      extra: { gate_name: gateName, reason: "gates_dir_missing", gates_dir: paths.gatesDir },
+      extra: { gate_name: gateName, run_id: effectiveRunId, reason: "gates_dir_missing", gates_dir: paths.gatesDir },
     });
     return 3;
   }
@@ -149,6 +172,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
       owner: OWNER,
       extra: {
         gate_name: gateName,
+        run_id: effectiveRunId,
         reason: err.code === "EGATE_ESCAPE" ? "path_traversal" : "resolve_failed",
         error: err.message,
       },
@@ -163,7 +187,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
       phase: ph,
       event_type: "gate_error",
       owner: OWNER,
-      extra: { gate_name: gateName, reason: "script_missing", script_path: scriptPath },
+      extra: { gate_name: gateName, run_id: effectiveRunId, reason: "script_missing", script_path: scriptPath },
     });
     return 3;
   }
@@ -176,13 +200,27 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
       phase: ph,
       event_type: "gate_error",
       owner: OWNER,
-      extra: { gate_name: gateName, reason: "not_a_file", script_path: scriptPath },
+      extra: { gate_name: gateName, run_id: effectiveRunId, reason: "not_a_file", script_path: scriptPath },
     });
     return 3;
   }
 
   const scriptText = readFileSync(scriptPath, "utf8");
   const remediation = extractRemediation(scriptText);
+
+  // Emit gate_start AFTER preflight passes. An invocation that dies in
+  // resolve/stat/permission checks already emits gate_error with the same
+  // run_id — adding a start event there would just mean every gate_error
+  // has a twin gate_start, which is noise. The invariant downstream
+  // consumers (diagnose, resume) rely on is: "every gate run that actually
+  // spawns a child emits exactly one gate_start followed by exactly one
+  // gate_pass | gate_block".
+  appendEvent(paths.stateFile, {
+    phase: ph,
+    event_type: "gate_start",
+    owner: OWNER,
+    extra: { gate_name: gateName, run_id: effectiveRunId, script_path: scriptPath },
+  });
 
   const result = await runGateChild(scriptPath, workspaceRoot, gateName);
 
@@ -194,6 +232,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
       owner: OWNER,
       extra: {
         gate_name: gateName,
+        run_id: effectiveRunId,
         reason: "spawn_failed",
         error: result.spawnError.message,
         script_path: scriptPath,
@@ -209,7 +248,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
       phase: ph,
       event_type: "gate_pass",
       owner: OWNER,
-      extra: { gate_name: gateName },
+      extra: { gate_name: gateName, run_id: effectiveRunId },
     });
     process.stdout.write(`gate '${gateName}' PASS\n`);
     return 0;
@@ -236,6 +275,7 @@ export async function runGate({ gateName, workspaceRoot, phase }) {
     owner: OWNER,
     extra: {
       gate_name: gateName,
+      run_id: effectiveRunId,
       exit_code: exitCode,
       signal: result.signal ?? null,
       stderr_preview: stderrPreview,
@@ -258,6 +298,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     gateName: args.gateName,
     workspaceRoot: resolve(args.workspaceRoot),
     phase: args.phase,
+    runId: args.runId,
   });
   process.exit(code);
 }

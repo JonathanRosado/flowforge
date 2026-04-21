@@ -647,10 +647,13 @@ test("validateVerdict rejects pass verdict with codex_blocker_count > 0", () => 
   );
 });
 
-test("validateVerdict rejects pass verdict with codex_high_count > 0", () => {
+test("validateVerdict rejects pass verdict with codex_high_count > 0 when deferred is absent", () => {
+  // After the Phase D carry-forward, a pass verdict with codex_high_count>0
+  // is legal iff `deferred` carries each HIGH. Absence of `deferred` still
+  // rejects — just under a different error field now.
   assert.throws(
     () => validateVerdict(validPassVerdict({ codex_high_count: 1 })),
-    (err) => err instanceof VerdictValidationError && err.field === "codex_high_count",
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
   );
 });
 
@@ -686,4 +689,322 @@ test("validateVerdict on block verdict ignores gate_exit_code + blocker/high cou
   };
   const result = validateVerdict(v);
   assert.equal(result, v);
+});
+
+// ---- Phase D carry-forward: `deferred` field on pass verdicts ----
+
+test("validateVerdict accepts pass verdict with codex_high_count>0 when deferred carries each HIGH", () => {
+  const v = validPassVerdict({
+    codex_high_count: 2,
+    deferred: [
+      { finding_id: "H-01", severity: "HIGH", rationale: "tracked in Phase E: legacy auth rewrite" },
+      { finding_id: "H-02", severity: "HIGH", rationale: "filed as issue #42, deferred per scope bound" },
+    ],
+  });
+  const result = validateVerdict(v);
+  assert.equal(result, v);
+});
+
+test("validateVerdict rejects pass verdict with codex_high_count>0 and no deferred array", () => {
+  assert.throws(
+    () =>
+      validateVerdict(validPassVerdict({ codex_high_count: 1 })),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
+  );
+  assert.throws(
+    () => validateVerdict(validPassVerdict({ codex_high_count: 1, deferred: null })),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
+  );
+  assert.throws(
+    () => validateVerdict(validPassVerdict({ codex_high_count: 1, deferred: "not-an-array" })),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
+  );
+});
+
+test("validateVerdict rejects pass verdict when deferred.length !== codex_high_count", () => {
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 2,
+          deferred: [{ finding_id: "H-1", severity: "HIGH", rationale: "x" }],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
+  );
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 1,
+          deferred: [
+            { finding_id: "H-1", severity: "HIGH", rationale: "x" },
+            { finding_id: "H-2", severity: "HIGH", rationale: "y" },
+          ],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
+  );
+});
+
+test("validateVerdict rejects deferred entries with missing finding_id / rationale", () => {
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 1,
+          deferred: [{ severity: "HIGH", rationale: "x" }],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred[0].finding_id",
+  );
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 1,
+          deferred: [{ finding_id: "H-1", severity: "HIGH" }],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred[0].rationale",
+  );
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 1,
+          deferred: [{ finding_id: "H-1", severity: "HIGH", rationale: "" }],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred[0].rationale",
+  );
+});
+
+test("validateVerdict rejects deferred entries with severity other than HIGH", () => {
+  // MEDIUM/BLOCKER/LOW all rejected: the `deferred` array is strictly a HIGH
+  // ledger. MEDIUMs belong in the blind-review artifact; BLOCKER cannot be
+  // deferred on a pass at all.
+  for (const bad of ["MEDIUM", "BLOCKER", "LOW", "high", "medium", ""]) {
+    assert.throws(
+      () =>
+        validateVerdict(
+          validPassVerdict({
+            codex_high_count: 1,
+            deferred: [{ finding_id: "X-1", severity: bad, rationale: "x" }],
+          }),
+        ),
+      (err) => err instanceof VerdictValidationError && err.field === "deferred[0].severity",
+    );
+  }
+});
+
+test("validateVerdict rejects duplicate finding_id in deferred", () => {
+  // Duplicate IDs under-report HIGH debt: length passes but only one real
+  // HIGH is tracked. Reject at the validator boundary.
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 2,
+          deferred: [
+            { finding_id: "H-1", severity: "HIGH", rationale: "first" },
+            { finding_id: "H-1", severity: "HIGH", rationale: "second-claim-same-id" },
+          ],
+        }),
+      ),
+    (err) =>
+      err instanceof VerdictValidationError &&
+      err.field === "deferred[1].finding_id" &&
+      /duplicated/.test(err.message),
+  );
+});
+
+test("validateVerdict rejects MEDIUM entry in any deferred position, even alongside required HIGHs", () => {
+  // Previously, mixing MEDIUM entries was documented as allowed; the length
+  // invariant silently rejected such shapes anyway. Doc + code now agree:
+  // MEDIUM is strictly forbidden in `deferred`. Keep a test pinning the rule.
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 1,
+          deferred: [
+            { finding_id: "H-1", severity: "HIGH", rationale: "x" },
+            { finding_id: "M-1", severity: "MEDIUM", rationale: "y" },
+          ],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && /deferred/.test(err.field),
+  );
+});
+
+test("validateVerdict: pass with codex_high_count=0 and deferred omitted still passes", () => {
+  // Backwards-compat: the absence of `deferred` on a pass verdict that
+  // had zero HIGH findings must remain legal — this is the Phase B default.
+  const v = validPassVerdict({ codex_high_count: 0 });
+  assert.equal("deferred" in v, false);
+  const result = validateVerdict(v);
+  assert.equal(result, v);
+});
+
+test("validateVerdict rejects pass with codex_high_count=0 and non-empty deferred", () => {
+  // Blind-review MEDIUM: a deferred array must NOT manufacture HIGH debt
+  // on a zero-HIGH verdict. `null`/`undefined` remain legal; `[]` is legal
+  // (same semantic as null); a populated array is a protocol violation.
+  assert.throws(
+    () =>
+      validateVerdict(
+        validPassVerdict({
+          codex_high_count: 0,
+          deferred: [
+            { finding_id: "H-phantom", severity: "HIGH", rationale: "x" },
+          ],
+        }),
+      ),
+    (err) => err instanceof VerdictValidationError && err.field === "deferred",
+  );
+  // But an EMPTY array must still be accepted (operationally equivalent to
+  // null/omitted; preserves ergonomics for callers that always pass `[]`).
+  const vEmpty = validPassVerdict({ codex_high_count: 0, deferred: [] });
+  const result = validateVerdict(vEmpty);
+  assert.equal(result, vEmpty);
+});
+
+test("persistVerdict round-trips the deferred field through the ledger", () => {
+  const dir = mkTmp();
+  const stateFile = join(dir, "STATE.jsonl");
+  try {
+    const v = validPassVerdict({
+      codex_high_count: 1,
+      deferred: [
+        { finding_id: "H-deferred-sample", severity: "HIGH", rationale: "tracked in follow-up PR" },
+      ],
+    });
+    const entry = persistVerdict(stateFile, v);
+    assert.equal(entry.extra.status, "pass");
+    assert.deepEqual(entry.extra.deferred, v.deferred);
+
+    const events = readEvents(stateFile);
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0].extra.deferred, v.deferred);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("persistVerdict stores deferred=null when the verdict omits it", () => {
+  const dir = mkTmp();
+  const stateFile = join(dir, "STATE.jsonl");
+  try {
+    const v = validPassVerdict(); // no deferred, high_count=0
+    const entry = persistVerdict(stateFile, v);
+    assert.equal(entry.extra.deferred, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("advance.mjs reconstructs deferred from persisted event and validates it", async () => {
+  // End-to-end happy path for Phase D carry-forward: a pass verdict with
+  // deferred HIGHs persists via persistVerdict, then advance.mjs reads the
+  // event back, reconstructs the validator input shape (including the
+  // deferred array), and revalidates. Previously the `deferred` field was
+  // silently dropped during reconstruction — advance.mjs would treat a
+  // codex_high_count>0 pass as a malformed verdict and refuse to advance.
+  // Adversarial review noted this happy path was untested end-to-end.
+  const { runAdvance } = await import("../scripts/advance.mjs");
+  const { resolvePaths } = await import("../scripts/lib/paths.mjs");
+
+  const dir = mkTmp();
+  const { stateFile } = resolvePaths(dir);
+  try {
+    const v = validPassVerdict({
+      phase: "phase-d-carry",
+      codex_high_count: 1,
+      deferred: [
+        { finding_id: "H-carry", severity: "HIGH", rationale: "defer to Phase E" },
+      ],
+    });
+    persistVerdict(stateFile, v);
+
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    const code = await runAdvance({
+      fromPhase: "phase-d-carry",
+      toPhase: "phase-e-next",
+      workspaceRoot: dir,
+      stdoutWrite: (s) => { stdoutBuf += s; },
+      stderrWrite: (s) => { stderrBuf += s; },
+    });
+    assert.equal(
+      code,
+      0,
+      `advance must return 0 for a valid deferred-pass verdict (stderr=${stderrBuf})`,
+    );
+    assert.match(stdoutBuf, /advanced phase-d-carry -> phase-e-next/);
+
+    // The phase_transition should carry the same cross_ref_id as the verdict.
+    const events = readEvents(stateFile);
+    const pt = events.find((e) => e.event_type === "phase_transition");
+    assert.ok(pt);
+    assert.equal(pt.extra.cross_ref_id, v.cross_ref_id);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("advance.mjs refuses to advance when persisted deferred is missing from a HIGH>0 pass", async () => {
+  // Negative variant of the above: if the persisted event somehow lacks the
+  // `deferred` field (e.g. a legacy event from before the carry-forward
+  // shipped) but still claims codex_high_count>0, advance must refuse. This
+  // is the contract that keeps stale pre-carry-forward verdicts from
+  // advancing silently after the validator tightens.
+  const { runAdvance } = await import("../scripts/advance.mjs");
+  const { resolvePaths } = await import("../scripts/lib/paths.mjs");
+  const { mkdirSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+
+  const dir = mkTmp();
+  const { stateFile } = resolvePaths(dir);
+  mkdirSync(dirname(stateFile), { recursive: true });
+  try {
+    // Hand-craft a persisted verdict WITHOUT deferred but claiming a HIGH.
+    // (persistVerdict would reject this; we're simulating a pre-migration
+    // ledger row a fresh advance would encounter.)
+    const legacyEvent = {
+      schema_version: 2,
+      timestamp: new Date().toISOString(),
+      phase: "legacy-phase",
+      event_type: "auditor_verdict",
+      owner: "auditor",
+      extra: {
+        status: "pass",
+        gate_name: "legacy",
+        gate_exit_code: 0,
+        codex_blocker_count: 0,
+        codex_high_count: 1, // claims a HIGH
+        codex_dispatch_id: "task-legacy-abc",
+        cross_ref_id: "legacymint-abcdef",
+        codex_artifact_path: null,
+        deliverables_covered: [],
+        deliverables_missing: [],
+        remediation: null,
+        // intentionally no `deferred` field
+      },
+    };
+    appendFileSync(stateFile, JSON.stringify(legacyEvent) + "\n");
+
+    let stderrBuf = "";
+    const code = await runAdvance({
+      fromPhase: "legacy-phase",
+      toPhase: "next-phase",
+      workspaceRoot: dir,
+      stdoutWrite: () => {},
+      stderrWrite: (s) => { stderrBuf += s; },
+    });
+    assert.notEqual(code, 0, "advance must refuse a stale HIGH-count pass lacking deferred");
+    assert.match(stderrBuf, /deferred/, "error message should cite the missing deferred field");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

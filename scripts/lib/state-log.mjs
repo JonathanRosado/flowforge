@@ -150,6 +150,7 @@ export function readEvents(stateFile) {
     if (!Object.prototype.hasOwnProperty.call(parsed, "schema_version")) {
       if (!looksLikeLegacyV1(parsed)) continue;
       parsed.schema_version = 1;
+      normalizeLegacyV1Shape(parsed);
     }
     out.push(parsed);
   }
@@ -157,11 +158,59 @@ export function readEvents(stateFile) {
 }
 
 function looksLikeLegacyV1(obj) {
+  // A legitimate v1 row carried the same CORE structural fields v2 does —
+  // event_type, phase, owner, plus a timestamp in either the v1 `ts` form
+  // or the canonical `timestamp`. Requiring all four stops a stray row like
+  // `{"timestamp":"…","event_type":"ghost"}` from silently getting upgraded
+  // to schema_version=1; blind review flagged the laxer variant.
   return (
     typeof obj.event_type === "string" &&
     obj.event_type.length > 0 &&
+    typeof obj.phase === "string" &&
+    obj.phase.length > 0 &&
+    typeof obj.owner === "string" &&
+    obj.owner.length > 0 &&
     (typeof obj.timestamp === "string" || typeof obj.ts === "string")
   );
+}
+
+// Normalize legacy v1 records to the canonical v2 reader shape. The v1
+// schema admitted a `ts` short-name alongside `timestamp`; cross-reading
+// cowork's v1 ledger (scripts/lib/cross-ref.mjs) plus future migrations
+// means we can't rely on every v1 source producing `timestamp`. We pick
+// normalize-on-read over partition-strictly so there's exactly ONE reader
+// code path: after readEvents returns, every record carries `timestamp` as
+// a canonical string. Consumers (tailEvents sort, advance.mjs verdict_ref,
+// cross-ref attaches) can trust `.timestamp` without probing for `ts`.
+//
+// Decision record (Phase A carry-forward #2, state-log-legacy-shape-not-
+// normalized, resolved Phase D 2026-04-20): the alternative — partitioning
+// strictly, requiring readers to call a hypothetical `getTimestamp(event)`
+// helper — would have forced every existing consumer (including in-flight
+// Phase C/D code) to audit their `.timestamp` reads. That's a wide and
+// reversible refactor with no load-bearing benefit; normalization keeps
+// the blast radius inside this function.
+//
+// Rules:
+//   1. Prefer `timestamp` when both are present — v2 writers always produce
+//      `timestamp`, so any record with both is either a human edit or a
+//      forward-compat double-writer. `timestamp` wins; `ts` is deleted.
+//   2. If only `ts` is present, copy its value to `timestamp` and delete
+//      `ts`. After this step, every returned record has a `timestamp`
+//      field of the same type the legacy source provided.
+//   3. If neither is present, do nothing here — looksLikeLegacyV1 already
+//      rejected the record before we got here, so this branch is
+//      unreachable on a well-formed legacy line. Keep the function total
+//      as a defensive no-op in case future detection relaxes.
+function normalizeLegacyV1Shape(record) {
+  const hasTs = typeof record.ts === "string";
+  const hasTimestamp = typeof record.timestamp === "string";
+  if (hasTs && !hasTimestamp) {
+    record.timestamp = record.ts;
+  }
+  if (hasTs) {
+    delete record.ts;
+  }
 }
 
 export function tailEvents(stateFile, n) {

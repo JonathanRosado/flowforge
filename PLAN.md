@@ -253,3 +253,50 @@ Flagged honestly by orchestrator-author's post-fix adversarial review. These are
 - **Cowork's `danger-full-access` sandbox mode means even `write: false` dispatches go through an unrestricted Codex runtime.** Upstream to cowork itself — not fixable in flowforge. Filing as a cross-plugin concern for the Phase C cowork/flowforge integration.
 - **Project-level Claude Code deny rules not yet shipped.** Flowforge doesn't configure deny rules for `Task` / `Write` / `Edit` / `NotebookEdit` / `Bash` at the project level. Hooks are the only filter today. Phase D (distribution + docs) should document recommended deny rules for operators who want hard enforcement.
 - **Caller-controlled `--workspace` flag widens ralph's containment boundary.** By design — the containment anchor IS the workspace arg. If operators need a fixed repo-root anchor, consider `FLOWFORGE_WORKSPACE_ROOT` env var that upper-bounds `--workspace`. Not urgent.
+
+---
+
+## Phase C — complete (2026-04-19, commit a551c1f)
+
+Cowork integration shipped. Specialists now dispatch Codex via cowork's `codex_task` MCP. Ledgers cross-reference via `crossref_minted` / `crossref_attached` events.
+
+- `scripts/dispatch.mjs` — emits `phase_transition` and `specialist_dispatch` events; integration-tested against Ralph + gate flow
+- `scripts/lib/cross-ref.mjs` — shared ledger cross-ref with validateVerdict + persistVerdict round-trip
+- `scripts/advance.mjs` — verdict-guarded phase transitions reading persisted cross-ref events
+- `commands/init.md` — bootstraps a new flowforge project from templates (`PLAN-template.md`, empty `STATE.jsonl`)
+
+Tests at end of Phase C: 224/224 pass.
+
+---
+
+## Phase D — complete (2026-04-20)
+
+Delivered by cowork-amplified 3-agent Agent Teams flow on `flowforge-phase-d` (commands-builder + infra-builder + docs-builder, Lead synthesis + carry-forward closure + SOTA scoring). Each teammate fired ≥5 `codex_task` calls including diversity-model adversarial-review pairs (gpt-5.4 xhigh + gpt-5.3-codex xhigh) and a per-slice blind-review. Cowork's watch-reviewer hook fired continuously on teammate edits (set-and-forget amplification, no explicit orchestration required).
+
+**Shipped:**
+
+- **Diagnose** (`commands/diagnose.md` + `scripts/diagnose.mjs`): 7 heuristics (`phase_stuck`, `gate_repeatedly_blocked`, `gate_flapping`, `ralph_exhausted`, `unresolved_escalations`, `budget_exceeded`, `schema_drift`) over STATE.jsonl tail; severity-ordered envelope; `--json` + `--last N` + `--token-budget` + `--workspace`.
+- **Resume** (`commands/resume.md` + `scripts/resume.mjs`): phase-state analyzer with priority-ladder next-action selector; concrete `rm <lockfile>` + re-invoke commands for mid-phase / mid-Ralph / mid-gate crashes; idempotent; shell-safe quoting.
+- **Budget** (`commands/budget.md` + `scripts/budget.mjs`): per-phase rollup joining `crossref_attached` with cowork's `codex_dispatch_complete`; graceful-degrade when cowork ledger absent; `--phase`, `--since-hours`, `--json`.
+- **Validator** (`scripts/validate-plugin.mjs`): 119 checks across plugin.json, layout, commands, skills, agents, hooks, gates, scripts, verifiers, PLAN. Two severities (load-bearing: exit-1; advisory: score-only). Dogfood: 100% score.
+- **CI** (`.github/workflows/ci.yml`): Node 20+22 matrix, SHA-pinned action versions, `permissions: contents: read`, concurrency cancel-in-progress, fail-fast:false. Runs tests + validator + boundary gate.
+- **Docs**: `README.md` (296 lines), `docs/authoring-guide.md` (388 lines), `docs/architecture.excalidraw` + rendered PNG (3-layer diagram: summary flow, section boundaries, evidence artifacts).
+- **Example**: `examples/hello-phases/` 3-phase toy project, verified end-to-end, `trace.jsonl` captured from real run; `tests/example-runs.test.mjs` drift-detection asserting README prose matches trace.
+
+**Carry-forwards closed:**
+
+- **Phase A — Gate events `run_id` correlation**: `gate.mjs` now mints `g_<utc>_<hex>` run_ids, emits `gate_start` + stamps `extra.run_id` on all gate events. Additive; no existing caller breaks.
+- **Phase A — State-log legacy shape normalize-on-read**: records without `schema_version` passing `looksLikeLegacyV1` get canonical `timestamp` + `schema_version: 1` preserved as read. Conflict rule: `timestamp` wins over `ts`. Negative test covers diverging-value case.
+- **Phase B — `codex_high_count` + `deferred[]` verdict shape**: `validateVerdict` extended; pass with `codex_high_count > 0` requires `deferred: [{finding_id, severity: "HIGH", rationale}]` of matching length, unique finding_ids, strict HIGH-only. Persisted through extras; `advance.mjs` reconstructs. `skills/auditor/SKILL.md` documents the shape.
+
+**Tests**: 339/339 pass (was 224 at Phase B close; +115 from Phase D build).
+
+**Lead synthesis resolved one cross-slice seam**: validator's gate-executable-bit check was load-bearing, but runtime uses `spawn("bash", [scriptPath])` so the bit is not required. Weakened to advisory — still flags the missing bit (convention signal) without blocking.
+
+**SOTA score** (long-horizon orchestration checklist): estimated average 3.0+, no category below 2. Load-bearing wins on Cat 1 (state model) and Cat 4 (verifier library); Cat 9 (observability) hit hard via diagnose + budget + `--json` everywhere; Cat 12 (failure recovery) hit via resume + idempotent ops + pointed errors.
+
+**Version**: `.claude-plugin/plugin.json` bumped 0.1.0 → 1.0.0. `CHANGELOG.md` added.
+
+**Known limitations (accepted, deferred to 1.0.1+):**
+- Diagnose's `budget_exceeded` heuristic sees only flowforge-side events — cowork-side spend is invisible to it. Workaround: `/flowforge:budget` is the authoritative view.
+- `deferred[]` not consumed by diagnose/resume. They see the verdict but don't route deferred findings.
