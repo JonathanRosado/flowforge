@@ -1,24 +1,47 @@
-![version: 1.1.0](https://img.shields.io/badge/version-1.1.0-blue) ![node: 20+](https://img.shields.io/badge/node-%E2%89%A520-brightgreen) ![status: stable](https://img.shields.io/badge/status-stable-brightgreen)
+<h1 align="center">flowforge</h1>
 
-# flowforge
+<p align="center">
+  <strong>A Claude Code plugin for long-horizon, multi-phase technical projects.</strong><br/>
+  Break a week-long build into ordered phases, let agents work each phase, and only advance when a script you wrote says <em>"this phase is really done."</em>
+</p>
 
-**In one sentence:** flowforge lets you break a week-long coding project
-into ordered phases, let agents work each phase, and only advance when a
-script you wrote says "this phase is really done."
+<p align="center">
+  <a href="https://github.com/JonathanRosado/flowforge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/JonathanRosado/flowforge/ci.yml?branch=master&label=CI&logo=github" alt="CI"></a>
+  <a href="https://github.com/JonathanRosado/flowforge/blob/master/LICENSE"><img src="https://img.shields.io/github/license/JonathanRosado/flowforge?color=blue" alt="License: MIT"></a>
+  <a href="https://github.com/JonathanRosado/flowforge/releases"><img src="https://img.shields.io/github/v/release/JonathanRosado/flowforge?display_name=tag&include_prereleases&sort=semver" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A520-brightgreen" alt="Node ≥20">
+  <img src="https://img.shields.io/badge/tests-365%20passing-brightgreen" alt="365 tests passing">
+  <img src="https://img.shields.io/badge/validator-100%25-brightgreen" alt="Validator 100%">
+</p>
 
-It's a Claude Code plugin for long-horizon, multi-phase technical projects.
-Under the hood, it ships an append-only event log at
-`<workspace>/.flowforge/STATE.jsonl`, a `PLAN.md` phase-graph loader, a
-Ralph convergence loop (iterates a verifier script until it exits 0), a gate
-runner (executes `gates/<name>.sh`), a verifier library with enforced
-directory-boundary separation, an upfront **interview** phase that front-loads
-every human decision into a PLAN.md with machine-verifiable gates (so the
-rest of the run is autonomous), and an orchestrator agent that routes
-phase-work to four specialist skills: **builder**, **auditor**,
-**ralph-runner**, **researcher**. A fifth skill, **interviewer**, runs once
-at project bootstrap. Flowforge runs standalone; it can also compose with
-[cowork](https://github.com/JonathanRosado/cowork) so specialists dispatch
-Codex via cowork's `codex_task` MCP tool for heavy reasoning.
+<p align="center">
+  <img src="docs/architecture.png" alt="flowforge architecture" width="820">
+</p>
+
+---
+
+## Why
+
+Long-horizon projects (ML training pipelines, multi-day refactors, build-system migrations, compiler work, experiment sweeps) have a structural problem that one-shot agents can't solve: **every phase depends on the previous one actually being done**, and "done" often requires more than vibes. flowforge gives you a phase graph where each transition is gated by a script — not by an LLM's opinion — and keeps a durable event log so the next session picks up exactly where the last one left off.
+
+Under the hood: append-only `STATE.jsonl` event log, `PLAN.md` phase-graph loader, Ralph convergence loop (iterates a verifier until it exits 0), gate runner, a verifier library with enforced directory-boundary separation, an upfront **interview** phase that front-loads every human decision into a PLAN.md with machine-verifiable gates, and an orchestrator agent that routes phase-work to four specialist skills — **builder**, **auditor**, **ralph-runner**, **researcher** — plus a fifth, **interviewer**, that runs once at project bootstrap.
+
+flowforge runs standalone and composes with [cowork](https://github.com/JonathanRosado/cowork) for heavy-reasoning Codex dispatch.
+
+---
+
+## Contents
+
+- [When to use flowforge](#when-to-use-flowforge) · [Non-goals](#non-goals)
+- [Quickstart](#quickstart)
+- [Architecture](#architecture) · [Directory layout](#directory-layout)
+- [Phase graph](#phase-graph)
+- [Composition with cowork](#composition-with-cowork)
+- [Commands reference](#commands-reference)
+- [Development](#development)
+- [Gotchas](#gotchas)
+- [Project status](#project-status)
+- [Contributing](#contributing) · [License](#license)
 
 ---
 
@@ -159,11 +182,7 @@ Flowforge is built around four load-bearing primitives:
 
 On top of those sit the **orchestrator** (`agents/flowforge-orchestrator.md`), four **specialist skills** (`builder`, `auditor`, `ralph-runner`, `researcher`) that route and execute phase-work, plus the **interviewer** skill that runs once at project bootstrap to produce PLAN.md.
 
-![flowforge architecture](docs/architecture.png)
-
-See [`docs/architecture.excalidraw`](docs/architecture.excalidraw) for the
-editable source, [`docs/authoring-guide.md`](docs/authoring-guide.md) for how
-to build your own plugin project on top of flowforge.
+The architecture diagram at the top of this README is the same one reproduced here — edit the source at [`docs/architecture.excalidraw`](docs/architecture.excalidraw) (Excalidraw JSON) to update it. The [`docs/authoring-guide.md`](docs/authoring-guide.md) walks through building your own phase-graph project on top of flowforge.
 
 ### Directory layout
 
@@ -266,6 +285,23 @@ convention as cowork's `COWORK_STATE_DIR`).
 
 ---
 
+## Development
+
+```bash
+git clone https://github.com/JonathanRosado/flowforge.git
+cd flowforge
+node --test tests/*.test.mjs      # 365 tests, expected: all pass
+node scripts/validate-plugin.mjs  # structural validator, expected: 133/133
+```
+
+Requires **Node.js ≥ 20**. Zero runtime dependencies — the plugin runs on `node --test` and standard-library APIs only.
+
+CI (Node 20 + 22 matrix) runs the test suite, the structural validator, and the verifier boundary check on every push and PR.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the dev workflow, design principles, and PR checklist.
+
+---
+
 ## Gotchas
 
 - **Ralph only applies to machine-verifiable sub-tasks.** If the "done"
@@ -297,6 +333,20 @@ convention as cowork's `COWORK_STATE_DIR`).
 
 ## Project status
 
-Flowforge is at **v1.1.0 (stable)**. The full loop (init, interview, dispatch, gate, Ralph, auditor-verdict persistence, advance) works end-to-end with 365 passing tests under `node --test tests/*.test.mjs` and the structural validator reports 100%. The `hello-phases` example runs green.
+Flowforge is at **v1.1.0 (stable)**. The full loop (init, interview, dispatch, gate, Ralph, auditor-verdict persistence, advance) works end-to-end with 365 passing tests under `node --test tests/*.test.mjs` and the structural validator reports 100% (133 checks). The `hello-phases` example runs green.
 
-See [`PLAN.md`](PLAN.md) for the authoritative build state; this plugin eats its own dog food.
+See [`PLAN.md`](PLAN.md) for the authoritative build state; this plugin eats its own dog food — flowforge was built in four phases using flowforge itself, with each phase gated by the same contract it exposes to users. [`CHANGELOG.md`](CHANGELOG.md) has the per-release story.
+
+---
+
+## Contributing
+
+Contributions welcome, especially bug reports on real-world phase graphs and feedback from the authoring side. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the workflow, [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community expectations, and [`SECURITY.md`](SECURITY.md) for responsible disclosure. Use the issue templates under `.github/ISSUE_TEMPLATE/` for structured bug reports and feature requests.
+
+The design principles section in `CONTRIBUTING.md` explains why certain requests may be declined even when the code is clean — flowforge is opinionated by intent, and the opinions are load-bearing.
+
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Jonathan Rosado.
